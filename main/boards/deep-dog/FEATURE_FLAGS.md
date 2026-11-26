@@ -73,6 +73,17 @@
 
 **灯带不在 38/48 上时**：在 `config.h` 里 `#define DEEP_DOG_LED_STRIP_GPIO GPIO_NUM_xx` 即可；仍用 `LED_ENABLE=1`，**不要**改用 `IO_ENABLE`。
 
+## 摇摇棒（POV）
+
+- 编译剖面 `DEEP_DOG_PROFILE_POV`（**默认**）：`DEEP_DOG_POV_ENABLE=1`，38/48 归 POV，`ext_pin` **不初始化**。
+- GPIO：`DEEP_DOG_POV_STRIP0_GPIO=48` / `STRIP0_COUNT=64`；背面 `DEEP_DOG_POV_STRIP1_GPIO=38`（`STRIP1_ENABLE=0` 默认关；置 1 为双面单棒同画面，背面 `STRIP1_MIRROR_COLS=1` 列镜像，列间隔自动 ≥6ms）。
+- 参数见 [`pov/pov_config.h`](./pov/pov_config.h)：列数/列间隔/亮度上限/字库行偏移/游戏参数。
+- 亮度：默认等级 **2**、上限 96（适配 Mac USB 供电）；语音/MCP 可调。
+- IMU：默认 auto 轴、25dps 阈值，按角速度符号翻转列顺序（`set_swing` 可改轴/反向）；扫描任务优先级 2（低于 audio_afe 3，避免饿死唤醒词）。
+- 挥动触发同步（默认开）：gyro 换向（≥35dps、80ms 去抖）才从第 0 列画一帧，按上次半周期自适应列间隔；静止时挥动类模式熄灭；`set_trigger` 可现场开关/调轴/调阈值。
+- 供电：64 珠全白峰值约 **3.84A**，必须独立 5V/≥4A、共地、1000µF、330–470Ω 串阻，建议 74HCT125 电平转换。
+- 代码：[`pov/`](./pov/)；需求：[`docs/requirements/pov/`](./docs/requirements/pov/README.md)。
+
 ## 分层 ENABLE（CAN 栈）
 
 ```text
@@ -101,6 +112,7 @@ CAN_ENABLE → MOTOR_ENABLE → DOG_ENABLE
 | 云台 | `PWM` | 0 | 0 | 0 | 0 | 0/1 | 产品 pan/tilt MQTT + 手柄 keymap；GPIO38/48 |
 | 舵机调试 | `PWM` | 0 | 0 | 0 | 0 | **1/0** | 2 路裸舵机 MQTT/MCP（与云台互斥） |
 | 灯带联调 | `LED` | 0 | 0 | 0 | 0 | 0 | `LED_ENABLE=1`；DIN=`gpio_a`(38) |
+| **摇摇棒 POV** | `NONE` | 0 | 0 | 0 | 0 | 0 | `PROFILE_POV`：POV 独占 48(DIN)/38；`POV_ENABLE=1`；不初始化 ext_pin |
 | 前端壳 | `NONE` | 0 | 0 | 0 | 0 | 0 | MQTT 设备页联调 |
 | 瘦剖面 | `LED` | 0 | 0 | 0 | 0 | 0 | **240²** 采集/人脸/RTSP；§9 640 代码保留 |
 | 四足狗 | `CAN` | 1 | 1 | 1 | 0 | 0 | 完整运控 |

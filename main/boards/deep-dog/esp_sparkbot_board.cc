@@ -74,6 +74,13 @@
 #include "led/led_init.h"
 #include "led/led_mcp.h"
 #endif
+#if DEEP_DOG_POV_ENABLE
+#include "pov/pov_init.h"
+#include "pov/pov_mcp.h"
+#endif
+#if DEEP_DOG_TOUCH_APP_POV_ENABLE
+#include "touch_btn/apps/touch_app_pov.h"
+#endif
 #if DEEP_DOG_SERVO_ENABLE || DEEP_DOG_GIMBAL_ENABLE
 #include "servo/servo_config.h"
 #include "servo/servo_control.h"
@@ -264,6 +271,9 @@ private:
 #endif
 #if DEEP_DOG_TOUCH_APP_SERVO_ENABLE
     TouchAppServo touch_app_servo_;
+#endif
+#if DEEP_DOG_TOUCH_APP_POV_ENABLE
+    TouchAppPov touch_app_pov_;
 #endif
 #if DEEP_DOG_HANDLE_ENABLE
     HandleEventHub handle_hub_;
@@ -679,6 +689,9 @@ private:
 #if DEEP_DOG_TOUCH_APP_SERVO_ENABLE
         touch_dispatcher_.Register(&touch_app_servo_);
 #endif
+#if DEEP_DOG_TOUCH_APP_POV_ENABLE
+        touch_dispatcher_.Register(&touch_app_pov_);
+#endif
 
         if (!touch_buttons_.Initialize(
                 TOUCH_BUTTON1_GPIO, TOUCH_BUTTON2_GPIO, TOUCH_BUTTON3_GPIO,
@@ -771,7 +784,7 @@ private:
     }
 
     void InitializeCamera() {
-
+#if DEEP_DOG_CAMERA_ENABLE
         // DVP pin configuration
         static esp_cam_ctlr_dvp_pin_config_t dvp_pin_config = {
             .data_width = CAM_CTLR_DATA_WIDTH_8,
@@ -844,6 +857,7 @@ private:
             ESP_LOGI(TAG, "Camera orient h_mirror=%d v_flip=%d", DEEP_DOG_CAMERA_H_MIRROR ? 1 : 0,
                      DEEP_DOG_CAMERA_V_FLIP ? 1 : 0);
         }
+#endif  // DEEP_DOG_CAMERA_ENABLE
 #if DEEP_DOG_TOUCH_APP_DOG_ENABLE
         touch_app_dog_.SetCamera(camera_);
 #endif
@@ -982,6 +996,9 @@ private:
         if (!imu_switch_->Start()) {
             ESP_LOGW(TAG, "IMU switch sampler failed to start");
         }
+#if DEEP_DOG_POV_ENABLE
+        DeepDogPovSetImuSwitch(imu_switch_.get());
+#endif
 #if DEEP_DOG_MQTT_ENABLE
         if (board_mqtt_) {
             board_mqtt_->SetImuSensor(imu_sensor_.get());
@@ -1002,6 +1019,9 @@ private:
 #endif
 #if DEEP_DOG_LED_ENABLE
         RegisterLedMcpTools(mcp_server, DeepDogLedGetControl());
+#endif
+#if DEEP_DOG_POV_ENABLE
+        RegisterPovMcpTools(mcp_server, DeepDogPovGetEngine());
 #endif
 #if DEEP_DOG_SERVO_ENABLE
         RegisterServoMcpTools(mcp_server);
@@ -1030,12 +1050,21 @@ public:
         // 背光尽早恢复：勿等触摸校准/摄像头重试（否则黑屏约 7s）
         GetBacklight()->RestoreBrightness();
         InitializeButtons();
+#if DEEP_DOG_POV_ENABLE
+        // 摇摇棒：尽早点亮（不依赖 WiFi/MQTT）
+        DeepDogPovInit();
+#endif
         InitializeTouchButtons();
 #if DEEP_DOG_HANDLE_ENABLE
         InitializeHandle();
 #endif
         InitializeCamera();
+#if DEEP_DOG_POV_ENABLE
+        // POV 独占 38/48：跳过 ext_pin 运行时模式初始化（不读 NVS pending）
+        ESP_LOGI(TAG, "ext_pins skipped (POV)");
+#else
         InitializeExtPinModules();
+#endif
 #if DEEP_DOG_MQTT_ENABLE && DEEP_DOG_LED_ENABLE
         if (board_mqtt_ && deep_dog_ext_pin::IsActive(DEEP_DOG_EXT_PIN_LED)) {
             board_mqtt_->SetLedControl(DeepDogLedGetControl());

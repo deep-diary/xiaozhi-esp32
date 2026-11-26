@@ -25,9 +25,10 @@
 #define DEEP_DOG_PROFILE_MOTOR    2  /** 单电机调试：CAN 1 / MOTOR 1 / DOG 0 / ARM 0 */
 #define DEEP_DOG_PROFILE_DOG      3  /** 四足运控：  CAN 1 / MOTOR 1 / DOG 1 / ARM 0 */
 #define DEEP_DOG_PROFILE_FULL     4  /** 全功能：    不改 CAN 产品链，沿用下方默认值 */
+#define DEEP_DOG_PROFILE_POV      5  /** 摇摇棒：    POV 独占 38/48，裁掉 CAN/视觉/人脸/手柄/旧灯带 */
 
 #ifndef DEEP_DOG_PROFILE
-#define DEEP_DOG_PROFILE DEEP_DOG_PROFILE_CAN_COMM
+#define DEEP_DOG_PROFILE DEEP_DOG_PROFILE_POV
 #endif
 
 #if DEEP_DOG_PROFILE == DEEP_DOG_PROFILE_CAN_COMM
@@ -50,6 +51,30 @@
 #elif DEEP_DOG_PROFILE == DEEP_DOG_PROFILE_DOG
 #define DEEP_DOG_MOTOR_ENABLE 1
 #define DEEP_DOG_DOG_ENABLE 1
+#elif DEEP_DOG_PROFILE == DEEP_DOG_PROFILE_POV
+/* 摇摇棒：POV 独占 GPIO48（DIN）/GPIO38（预留第二面），以下外设栈全部裁掉。
+ * POV 本身不依赖 CAN/视觉/人脸/手柄；关掉可省 internal 与启动时间。
+ * 需要切回其它产品时把 DEEP_DOG_PROFILE 改回对应剖面即可。 */
+#define DEEP_DOG_POV_ENABLE 1
+#define DEEP_DOG_CAMERA_ENABLE 0
+#define DEEP_DOG_WS_MCP_ENABLE 1
+#define DEEP_DOG_MOTOR_ENABLE 0
+#define DEEP_DOG_DOG_ENABLE 0
+#define DEEP_DOG_ARM_ENABLE 0
+#define DEEP_DOG_CAN_ENABLE 0
+#define DEEP_DOG_UART_ENABLE 0
+#define DEEP_DOG_RS485_ENABLE 0
+#define DEEP_DOG_IO_ENABLE 0
+#define DEEP_DOG_AD_ENABLE 0
+#define DEEP_DOG_LED_ENABLE 0
+#define DEEP_DOG_SERVO_ENABLE 0
+#define DEEP_DOG_GIMBAL_ENABLE 0
+#define DEEP_DOG_VISION_HUB_ENABLE 0
+#define DEEP_DOG_FACE_AI_ENABLE 0
+#define DEEP_DOG_HANDLE_ENABLE 0
+#define DEEP_DOG_TOUCH_APP_DOG_ENABLE 0
+#define DEEP_DOG_TOUCH_APP_LOG_ENABLE 0
+#define DEEP_DOG_TOUCH_APP_POV_ENABLE 1
 #endif
 
 /* -------- 剖面隐含的编译期兜底引出脚模式（随剖面一起选，勿单独改）--------
@@ -65,6 +90,14 @@
 #undef DEEP_DOG_EXT_PIN_MODE_STR
 #define DEEP_DOG_EXT_PIN_MODE DEEP_DOG_EXT_PIN_CAN
 #define DEEP_DOG_EXT_PIN_MODE_STR "can"
+#endif
+
+/* 摇摇棒：38/48 由 POV 独占，兜底模式设 none（板级也会跳过 ext_pin 初始化） */
+#if DEEP_DOG_PROFILE == DEEP_DOG_PROFILE_POV
+#undef DEEP_DOG_EXT_PIN_MODE
+#undef DEEP_DOG_EXT_PIN_MODE_STR
+#define DEEP_DOG_EXT_PIN_MODE DEEP_DOG_EXT_PIN_NONE
+#define DEEP_DOG_EXT_PIN_MODE_STR "none"
 #endif
 
 /* -------- 引出脚外设（运行时模式选择，见 CFG-02；A/B 默认 38/48） --------
@@ -134,6 +167,43 @@
 #endif
 #ifndef DEEP_DOG_HANDLE_ENABLE
 #define DEEP_DOG_HANDLE_ENABLE 1
+#endif
+
+/* -------- 摇摇棒（POV）--------
+ * POV 独占 GPIO48（DIN）/GPIO38（预留第二面），与 ext_pin 外设互斥。
+ * 默认不编入；由 DEEP_DOG_PROFILE_POV 或 -DDEEP_DOG_POV_ENABLE=1 开启。 */
+#ifndef DEEP_DOG_POV_ENABLE
+#define DEEP_DOG_POV_ENABLE 0
+#endif
+/* 摄像头初始化开关（POV 等无摄像头产品可关，省 PSRAM 与启动重试时间） */
+#ifndef DEEP_DOG_CAMERA_ENABLE
+#define DEEP_DOG_CAMERA_ENABLE 1
+#endif
+
+/* POV 优先钳位：开启 POV 时强制关掉占用 38/48 的所有外设栈（无论剖面怎么配） */
+#if DEEP_DOG_POV_ENABLE
+#undef DEEP_DOG_CAN_ENABLE
+#define DEEP_DOG_CAN_ENABLE 0
+#undef DEEP_DOG_MOTOR_ENABLE
+#define DEEP_DOG_MOTOR_ENABLE 0
+#undef DEEP_DOG_DOG_ENABLE
+#define DEEP_DOG_DOG_ENABLE 0
+#undef DEEP_DOG_ARM_ENABLE
+#define DEEP_DOG_ARM_ENABLE 0
+#undef DEEP_DOG_UART_ENABLE
+#define DEEP_DOG_UART_ENABLE 0
+#undef DEEP_DOG_RS485_ENABLE
+#define DEEP_DOG_RS485_ENABLE 0
+#undef DEEP_DOG_IO_ENABLE
+#define DEEP_DOG_IO_ENABLE 0
+#undef DEEP_DOG_AD_ENABLE
+#define DEEP_DOG_AD_ENABLE 0
+#undef DEEP_DOG_LED_ENABLE
+#define DEEP_DOG_LED_ENABLE 0
+#undef DEEP_DOG_SERVO_ENABLE
+#define DEEP_DOG_SERVO_ENABLE 0
+#undef DEEP_DOG_GIMBAL_ENABLE
+#define DEEP_DOG_GIMBAL_ENABLE 0
 #endif
 
 /* -------- 依赖钳位（*_AVAILABLE 必须已由 config.h 定义；未定义时不钳位） -------- */

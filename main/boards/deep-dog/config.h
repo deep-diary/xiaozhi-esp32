@@ -167,4 +167,26 @@ typedef int deep_dog_ext_pin_mode_t;
 #define DEEP_DOG_LED_STRIP_COUNT 24
 #endif
 
+/* 摇摇棒（POV）：独立于 EXT_PIN 模式，POV 剖面下独占 48/38。
+ * 参数（列数/间隔/亮度等）见 pov/pov_config.h。 */
+#ifndef DEEP_DOG_POV_STRIP0_GPIO
+#define DEEP_DOG_POV_STRIP0_GPIO GPIO_NUM_48
+#endif
+#ifndef DEEP_DOG_POV_STRIP0_COUNT
+#define DEEP_DOG_POV_STRIP0_COUNT 64
+#endif
+#ifndef DEEP_DOG_POV_STRIP1_GPIO
+#define DEEP_DOG_POV_STRIP1_GPIO GPIO_NUM_38
+#endif
+#ifndef DEEP_DOG_POV_STRIP1_COUNT
+#define DEEP_DOG_POV_STRIP1_COUNT 64
+#endif
+#ifndef DEEP_DOG_POV_STRIP1_ENABLE
+#define DEEP_DOG_POV_STRIP1_ENABLE 0
+#endif
+/* 背面按列反向扫描（同画面、从背面看方向正确）；0=与正面完全同序 */
+#ifndef DEEP_DOG_POV_STRIP1_MIRROR_COLS
+#define DEEP_DOG_POV_STRIP1_MIRROR_COLS 1
+#endif
+
 #endif // _BOARD_CONFIG_H_

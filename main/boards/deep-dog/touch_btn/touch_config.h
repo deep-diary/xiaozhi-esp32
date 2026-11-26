@@ -153,6 +153,11 @@
 #define DEEP_DOG_TOUCH_APP_SERVO_ENABLE DEEP_DOG_SERVO_ENABLE
 #endif
 
+/** 摇摇棒触摸应用（POV 剖面默认开启；见 pov/POV-03） */
+#ifndef DEEP_DOG_TOUCH_APP_POV_ENABLE
+#define DEEP_DOG_TOUCH_APP_POV_ENABLE 0
+#endif
+
 /** 跨键组合识别（TouchComboRecognizer）；0=不编译进 Poll 路径 */
 #ifndef DEEP_DOG_TOUCH_COMBO_ENABLE
 #define DEEP_DOG_TOUCH_COMBO_ENABLE 1

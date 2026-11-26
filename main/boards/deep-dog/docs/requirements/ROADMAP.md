@@ -50,6 +50,9 @@
 | **CFG-01** | 统一配置中心（设备端） | [config/CFG-01](./config/CFG-01-unified-config-center.md) | DT-02 · N03 | **本轮落地** |
 | **CFG-02** | 38/48 引出脚运行时可配置 | [config/CFG-02](./config/CFG-02-ext-pin-runtime-mode.md) | CFG-01 · MOT-01 · M01 | **P1 已落地**（设备端）；后端模板/全模式实机回归待办 |
 | **CFG-03** | 编译期联调剖面开关 | [config/CFG-03](./config/CFG-03-compile-time-profiles.md) | CFG-02 · MOT-02 · MOT-03 | **P1 已落地**（默认剖面 = CAN 通讯联调；CAN 收帧与 MOTOR 解耦） |
+| **POV-01** | 摇摇棒 v1（单条 64 珠，10 模式 + MCP + 触摸） | [pov/](./pov/README.md) | CIRCULAR_STRIP · SNTP · M01 | **已落地**（编译/烧录/WS-MCP 9 用例 PASS；实物观感待验收） |
+| **POV-02** | 摇摇棒双面/双条（GPIO48+38，mirror/dual-layer） | [pov/POV-05](./pov/POV-05-product-roadmap.md) | POV-01 | 待办 |
+| **POV-03** | 摇摇棒四条 + IMU 摆动同步 / 128 列 | [pov/POV-05](./pov/POV-05-product-roadmap.md) | POV-02 · D9 | **部分实现**（IMU 摆动方向镜像已落地；摆幅相位同步/128 列远期） |
 | **DP-00** | 数据点归一化框架 | [docs/interface/04-datapoint-registry](../interface/04-datapoint-registry.md) Phase 0–1 | interop-2 · M01 | 架构就绪，待排期 |
 | **DP-01** | 核心模块迁移（device/system/led/servo） | 同上 Phase 2–3 | DP-00 | 待排期 |
 | **DP-02** | 全模块迁移 + HTTP/MCP 归一化 | 同上 Phase 4–6 | DP-01 | 待排期 |

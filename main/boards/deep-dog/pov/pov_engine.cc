@@ -1,0 +1,1423 @@
+#include "config.h"
+
+#if DEEP_DOG_POV_ENABLE
+
+#include "pov/pov_engine.h"
+
+#include <cJSON.h>
+#include <esp_log.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+#include "net/deep_dog_sntp.h"
+#include "pov/pov_bitmap.h"
+#include "pov/pov_colors.h"
+#include "pov/pov_font.h"
+#if DEEP_DOG_IMU_ENABLE
+#include "sensor/imu_switch.h"
+#endif
+
+#define TAG "pov"
+
+namespace {
+
+constexpr int kStride = DEEP_DOG_POV_FRAME_STRIDE;
+
+inline uint8_t ScaleByte(uint8_t v, int scale) {
+    return static_cast<uint8_t>((static_cast<int>(v) * scale) / 255);
+}
+
+void AddGameToJson(cJSON* root, const PovGame& g) {
+    cJSON* o = cJSON_CreateObject();
+    if (!o) {
+        return;
+    }
+    cJSON_AddBoolToObject(o, "active", g.Active());
+    cJSON_AddBoolToObject(o, "won", g.Won());
+    cJSON_AddBoolToObject(o, "lost", g.Lost());
+    cJSON_AddNumberToObject(o, "cleared", g.Cleared());
+    cJSON_AddNumberToObject(o, "total", g.Total());
+    cJSON_AddNumberToObject(o, "spawned", g.Spawned());
+    cJSON_AddNumberToObject(o, "speed", g.Speed());
+    cJSON_AddNumberToObject(o, "nearest_row", g.NearestPos());
+    const int nc = g.NearestColor();
+    cJSON_AddStringToObject(o, "nearest",
+                            (nc >= 0 && nc < kPovColorCount) ? kPovColors[nc].zh : "");
+    cJSON* colors = cJSON_CreateArray();
+    if (colors) {
+        for (int i = 0; i < DEEP_DOG_POV_GAME_COLOR_COUNT && i < kPovColorCount; ++i) {
+            cJSON_AddItemToArray(colors, cJSON_CreateString(kPovColors[i].zh));
+        }
+        cJSON_AddItemToObject(o, "colors", colors);
+    }
+    cJSON_AddStringToObject(o, "last_result", g.LastResult());
+    cJSON* shot = cJSON_CreateObject();
+    if (shot) {
+        cJSON_AddBoolToObject(shot, "active", g.ShotActive());
+        cJSON_AddNumberToObject(shot, "pos", g.ShotPos());
+        const int sc = g.ShotColor();
+        cJSON_AddStringToObject(shot, "color",
+                                (sc >= 0 && sc < kPovColorCount) ? kPovColors[sc].zh : "");
+        cJSON_AddItemToObject(o, "shot", shot);
+    }
+    cJSON_AddItemToObject(root, "game", o);
+}
+
+std::string DumpJson(cJSON* root) {
+    if (!root) {
+        return "{}";
+    }
+    char* printed = cJSON_PrintUnformatted(root);
+    std::string out = printed ? printed : "{}";
+    if (printed) {
+        cJSON_free(printed);
+    }
+    cJSON_Delete(root);
+    return out;
+}
+
+void FillClock(char* buf, size_t n) {
+    if (!DeepDogClockIsSynced()) {
+        snprintf(buf, n, "--:--");
+        return;
+    }
+    const time_t t = static_cast<time_t>(DeepDogNowUnixSec() + DEEP_DOG_POV_CLOCK_UTC_OFFSET_SEC);
+    struct tm tmv {};
+    gmtime_r(&t, &tmv);
+    /* 只要分:秒（5 字=40 列），比 HH:MM:SS 窄，视觉暂留更清晰 */
+    strftime(buf, n, "%M:%S", &tmv);
+}
+
+/**
+ * 静态模式彩虹：色相随时间缓慢旋转 + 沿灯带固定色差 + 亮度缓慢起伏。
+ * 让静止不挥动时也是柔和多彩渐变，而不是每 256ms 快速换色。
+ */
+PovRgb SlowRainbow(int row, int rows, uint32_t now_ms) {
+    const float t = static_cast<float>(now_ms % DEEP_DOG_POV_RAINBOW_PERIOD_MS) /
+                    static_cast<float>(DEEP_DOG_POV_RAINBOW_PERIOD_MS);
+    float hue = t * 360.0f;
+    if (rows > 0) {
+        hue += static_cast<float>(DEEP_DOG_POV_RAINBOW_SPREAD_DEG) *
+               (static_cast<float>(row) / static_cast<float>(rows));
+    }
+    const float pp = static_cast<float>(now_ms % DEEP_DOG_POV_RAINBOW_PULSE_PERIOD_MS) /
+                     static_cast<float>(DEEP_DOG_POV_RAINBOW_PULSE_PERIOD_MS);
+    const float depth = static_cast<float>(DEEP_DOG_POV_RAINBOW_PULSE_DEPTH) / 100.0f;
+    const float v = 1.0f - depth * (0.5f - 0.5f * cosf(pp * 6.2831853f));
+    return PovHsvToRgb(hue, 1.0f, v);
+}
+
+/**
+ * 与给定颜色色相相差 180° 的高饱和色，用于时钟冒号与数字区分。
+ * 灰度/白色输入退化为青色，保证总有对比。
+ */
+PovRgb ContrastColor(PovRgb c) {
+    const float r = static_cast<float>(c.r) / 255.0f;
+    const float g = static_cast<float>(c.g) / 255.0f;
+    const float b = static_cast<float>(c.b) / 255.0f;
+    const float mx = std::max(r, std::max(g, b));
+    const float mn = std::min(r, std::min(g, b));
+    const float d = mx - mn;
+    float h = 0.0f;
+    if (d > 0.0001f) {
+        if (mx == r) {
+            h = 60.0f * fmodf((g - b) / d, 6.0f);
+        } else if (mx == g) {
+            h = 60.0f * ((b - r) / d + 2.0f);
+        } else {
+            h = 60.0f * ((r - g) / d + 4.0f);
+        }
+    }
+    return PovHsvToRgb(h + 180.0f, 1.0f, 1.0f);
+}
+
+#if DEEP_DOG_POV_DEBUG_DUMP
+void DumpFrame(const uint8_t* frame, int rows, int cols) {
+    char line[DEEP_DOG_POV_MAX_COLS + 1];
+    for (int y = 0; y < rows; ++y) {
+        int n = 0;
+        for (int x = 0; x < cols; ++x) {
+            line[n++] = frame[y * kStride + x] ? '#' : '.';
+        }
+        line[n] = '\0';
+        ESP_LOGI(TAG, "pov %s", line);
+    }
+}
+#endif
+
+}  // namespace
+
+PovEngine::PovEngine() {
+    out_vec_.assign(rows_, StripColor{0, 0, 0});
+    out2_vec_.assign(rows_, StripColor{0, 0, 0});
+    game_.SetField(rows_);
+    pal_.n = 0;
+    pal_.c[0] = {0, 0, 0};
+    pal_.n = 1;
+}
+
+PovEngine::~PovEngine() {
+    Stop();
+    delete strip_;
+    strip_ = nullptr;
+    delete strip2_;
+    strip2_ = nullptr;
+}
+
+uint32_t PovEngine::NowMs() {
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
+
+bool PovEngine::Init(int gpio, int led_count) {
+    if (gpio == GPIO_NUM_NC || led_count < DEEP_DOG_POV_MIN_COLUMNS ||
+        led_count > DEEP_DOG_POV_MAX_ROWS) {
+        ESP_LOGE(TAG, "pov init bad gpio=%d count=%d", gpio, led_count);
+        return false;
+    }
+    rows_ = led_count;
+    cols_ = std::max(DEEP_DOG_POV_MIN_COLUMNS, std::min(cols_, DEEP_DOG_POV_MAX_COLS));
+    interval_ms_ = std::max(DEEP_DOG_POV_MIN_COLUMN_INTERVAL_MS,
+                            std::min(interval_ms_, DEEP_DOG_POV_MAX_COLUMN_INTERVAL_MS));
+
+    strip_ = new CircularStrip(static_cast<gpio_num_t>(gpio), static_cast<uint16_t>(led_count));
+    out_vec_.assign(rows_, StripColor{0, 0, 0});
+    out2_vec_.assign(rows_, StripColor{0, 0, 0});
+    game_.SetField(rows_);
+
+#if DEEP_DOG_POV_STRIP1_ENABLE
+    if (DEEP_DOG_POV_STRIP1_GPIO != GPIO_NUM_NC && DEEP_DOG_POV_STRIP1_COUNT == rows_) {
+        strip2_ = new CircularStrip(static_cast<gpio_num_t>(DEEP_DOG_POV_STRIP1_GPIO),
+                                    static_cast<uint16_t>(DEEP_DOG_POV_STRIP1_COUNT));
+        interval_ms_ = std::max(interval_ms_, DEEP_DOG_POV_DUAL_MIN_INTERVAL_MS);
+    } else if (DEEP_DOG_POV_STRIP1_GPIO != GPIO_NUM_NC) {
+        ESP_LOGW(TAG, "pov strip1 skipped: count=%d != rows=%d",
+                 static_cast<int>(DEEP_DOG_POV_STRIP1_COUNT), rows_);
+    }
+#endif
+
+    std::vector<StripColor> zeros(rows_, StripColor{0, 0, 0});
+    const int64_t t0 = esp_timer_get_time();
+    strip_->SetMultiColors(zeros);
+    if (strip2_) {
+        strip2_->SetMultiColors(zeros);
+    }
+    const int64_t refresh_us = esp_timer_get_time() - t0;
+
+    ESP_LOGI(TAG, "pov init gpio=%d rows=%d cols=%d interval=%dms refresh=%dus surfaces=%d",
+             gpio, rows_, cols_, interval_ms_, static_cast<int>(refresh_us), strip2_ ? 2 : 1);
+    RebuildFrameLocked();
+    return true;
+}
+
+void PovEngine::Start() {
+    if (!strip_ || running_) {
+        return;
+    }
+    running_ = true;
+    const BaseType_t ok = xTaskCreatePinnedToCore(TaskEntry, "pov_scan", DEEP_DOG_POV_TASK_STACK,
+                                                  this, DEEP_DOG_POV_TASK_PRIO, &task_,
+                                                  DEEP_DOG_POV_TASK_CORE);
+    if (ok != pdPASS) {
+        running_ = false;
+        task_ = nullptr;
+        ESP_LOGE(TAG, "pov task create failed");
+        return;
+    }
+    ESP_LOGI(TAG, "pov task started core=%d prio=%d", DEEP_DOG_POV_TASK_CORE,
+             DEEP_DOG_POV_TASK_PRIO);
+}
+
+void PovEngine::Stop() {
+    if (!running_) {
+        return;
+    }
+    running_ = false;
+    if (task_) {
+        vTaskDelay(pdMS_TO_TICKS(30));
+        vTaskDelete(task_);
+        task_ = nullptr;
+    }
+    if (strip_) {
+        strip_->SetAllColor({0, 0, 0});
+    }
+    if (strip2_) {
+        strip2_->SetAllColor({0, 0, 0});
+    }
+}
+
+void PovEngine::TaskEntry(void* arg) {
+    static_cast<PovEngine*>(arg)->TaskLoop();
+    vTaskDelete(nullptr);
+}
+
+void PovEngine::UpdateRefreshStats(int64_t us) {
+    if (refresh_count_ == 0 || us < refresh_min_us_) {
+        refresh_min_us_ = us;
+    }
+    if (us > refresh_max_us_) {
+        refresh_max_us_ = us;
+    }
+    refresh_sum_us_ += us;
+    ++refresh_count_;
+    if ((refresh_count_ % 2048) == 0) {
+        ESP_LOGI(TAG, "pov refresh us min=%d avg=%d max=%d",
+                 static_cast<int>(refresh_min_us_),
+                 static_cast<int>(refresh_sum_us_ / refresh_count_),
+                 static_cast<int>(refresh_max_us_));
+    }
+}
+
+void PovEngine::TaskLoop() {
+    int col = 0;
+    int64_t next_us = esp_timer_get_time();
+    bool off_cleared = false;
+
+    while (running_) {
+        PovMode mode;
+        int cols;
+        int interval_ms;
+        bool trigger_en;
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            mode = mode_;
+            cols = cols_;
+            interval_ms = interval_ms_;
+            trigger_en = trigger_enable_;
+        }
+        const bool trigger_capable =
+            trigger_en && NeedsTrigger(mode) && imu_switch_.load() != nullptr;
+        const int pace_ms = interval_ms;
+        if (col >= cols) {
+            col = 0;
+        }
+
+        if (mode == PovMode::kOff) {
+            if (!off_cleared) {
+                strip_->SetAllColor({0, 0, 0});
+                off_cleared = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+            next_us = esp_timer_get_time();
+            col = 0;
+            continue;
+        }
+        off_cleared = false;
+
+        const int64_t now = esp_timer_get_time();
+        if (now < next_us) {
+            const int64_t wait = next_us - now;
+            if (wait > 12000) {
+                vTaskDelay(pdMS_TO_TICKS(static_cast<uint32_t>((wait - 5000) / 1000)));
+            } else if (wait > 0) {
+                esp_rom_delay_us(static_cast<uint32_t>(wait));
+            }
+            continue;
+        }
+
+        std::string announce;
+        bool need_send = false;
+        bool used_trigger = false;   /* 本轮回合是否走触发路径 */
+        bool scan_active = false;    /* 触发路径结束后是否仍在出列 */
+        int64_t next_col_us = 0;
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            const int64_t live_us = esp_timer_get_time();
+            const uint32_t live_ms = static_cast<uint32_t>(live_us / 1000);
+            if (mode_ == PovMode::kGame) {
+                game_.Update(live_ms);
+                if (game_.Won() && !win_announced_) {
+                    win_announced_ = true;
+                    StartWinLocked(live_ms);
+                    announce = "pov_game:win";
+                    ESP_LOGI(TAG, "pov game won -> announce");
+                }
+                if (game_.Lost() && !lose_done_ && !win_anim_) {
+                    lose_done_ = true;
+                    lose_anim_ = true;
+                    win_start_ms_ = live_ms;
+                    ESP_LOGI(TAG, "pov game lost nearest=%d", game_.NearestPos());
+                }
+            }
+            now_ms_ = live_ms;
+
+            auto render_legacy = [&]() {
+                if (col == 0) {
+                    UpdateContentLocked(live_ms, &announce);
+                    SampleSwingLocked();
+                    swing_reverse_ = pending_swing_reverse_;
+                } else if ((col % DEEP_DOG_POV_SWING_SAMPLE_EVERY_COLS) == 0) {
+                    SampleSwingLocked();
+                }
+                const bool reverse = flip_cols_ ^ swing_reverse_;
+                const int src_col = reverse ? (cols_ - 1 - col) : col;
+                RenderColumnLocked(src_col, out_vec_.data());
+                if (strip2_) {
+                    const bool mirror2 = (DEEP_DOG_POV_STRIP1_MIRROR_COLS != 0);
+                    RenderColumnLocked((mirror2 && cols_ > 0) ? (cols_ - 1 - src_col) : src_col,
+                                       out2_vec_.data());
+                }
+                need_send = true;
+            };
+
+            bool trigger_path =
+                trigger_enable_ && NeedsTrigger(mode_) && imu_switch_.load() != nullptr;
+            if (trigger_path) {
+                UpdateContentLocked(live_ms, &announce);
+                bool start_new = false;
+                const bool imu_ok = PollTriggerLocked(live_us, &start_new);
+                if (!imu_ok && trigger_noimu_us_ > 0 &&
+                    live_us - trigger_noimu_us_ >= 2000000) {
+                    trigger_path = false;  /* IMU 长时间无数据：回退自由扫描 */
+                }
+                if (trigger_path) {
+                    used_trigger = true;
+                    if (start_new) {
+                        scanning_ = true;
+                        scan_col_ = 0;
+                        scan_next_us_ = live_us;
+                        strip_blanked_ = false;
+                    }
+                    if (scan_col_ >= cols_) {
+                        scanning_ = false;  /* 列数被调小：丢弃当前帧 */
+                    }
+                    if (scanning_ && live_us >= scan_next_us_) {
+                        const bool reverse = (trigger_dir_ < 0) ^ flip_cols_;
+                        const int src_col = reverse ? (cols_ - 1 - scan_col_) : scan_col_;
+                        RenderColumnLocked(src_col, out_vec_.data());
+                        if (strip2_) {
+                            const bool mirror2 = (DEEP_DOG_POV_STRIP1_MIRROR_COLS != 0);
+                            RenderColumnLocked(
+                                (mirror2 && cols_ > 0) ? (cols_ - 1 - src_col) : src_col,
+                                out2_vec_.data());
+                        }
+                        ++scan_col_;
+                        const int64_t iv =
+                            (trigger_interval_us_ > 0)
+                                ? trigger_interval_us_
+                                : static_cast<int64_t>(interval_ms_) * 1000;
+                        scan_next_us_ += iv;
+                        if (scan_col_ >= cols_) {
+                            scanning_ = false;
+                        }
+                        need_send = true;
+                    } else if (!scanning_ && !strip_blanked_) {
+                        std::fill(out_vec_.begin(), out_vec_.end(), StripColor{0, 0, 0});
+                        if (strip2_) {
+                            std::fill(out2_vec_.begin(), out2_vec_.end(), StripColor{0, 0, 0});
+                        }
+                        strip_blanked_ = true;
+                        need_send = true;
+                    }
+                    scan_active = scanning_;
+                    next_col_us = scan_next_us_;
+                }
+            }
+            if (!trigger_path) {
+                render_legacy();
+            }
+        }
+        if (!announce.empty() && announce_) {
+            announce_(announce);
+        }
+
+        if (need_send) {
+            const int64_t t0 = esp_timer_get_time();
+            strip_->SetMultiColors(out_vec_);
+            if (strip2_) {
+                strip2_->SetMultiColors(out2_vec_);
+            }
+            UpdateRefreshStats(esp_timer_get_time() - t0);
+        }
+
+        ++col;
+        if (col >= cols) {
+            col = 0;
+        }
+
+        if (trigger_capable) {
+            /* 触发模式：扫描中精确等到下一列；静止/回退时阻塞让出 CPU，
+             * 避免 pov_scan(prio 2) 忙等饿死 IDLE1 触发 Task WDT。 */
+            if (used_trigger && scan_active) {
+                const int64_t wait = next_col_us - esp_timer_get_time();
+                if (wait > 12000) {
+                    vTaskDelay(pdMS_TO_TICKS(static_cast<uint32_t>((wait - 4000) / 1000)));
+                } else if (wait > 0) {
+                    esp_rom_delay_us(static_cast<uint32_t>(wait));
+                }
+            } else {
+                vTaskDelay(1);
+            }
+            next_us = esp_timer_get_time();
+            behind_streak_ = 0;
+            continue;
+        }
+
+        next_us += static_cast<int64_t>(pace_ms) * 1000;
+        const int64_t after = esp_timer_get_time();
+        if (next_us < after) {
+            next_us = after;
+            if (!behind_logged_ && ++behind_streak_ >= 32) {
+                behind_logged_ = true;
+                ESP_LOGW(TAG, "pov scan behind: interval=%dms refresh too slow", interval_ms);
+            }
+        } else if (behind_streak_ > 0) {
+            behind_streak_ = 0;
+        }
+    }
+}
+
+const char* PovEngine::ModeNameOf(PovMode mode) {
+    switch (mode) {
+        case PovMode::kOff:
+            return "off";
+        case PovMode::kDot:
+            return "dot";
+        case PovMode::kSurface:
+            return "surface";
+        case PovMode::kText:
+            return "text";
+        case PovMode::kClock:
+            return "clock";
+        case PovMode::kFace:
+            return "face";
+        case PovMode::kImage:
+            return "image";
+        case PovMode::kBreathe:
+            return "breathe";
+        case PovMode::kMarquee:
+            return "marquee";
+        case PovMode::kSolid:
+            return "solid";
+        case PovMode::kGame:
+            return "game";
+    }
+    return "off";
+}
+
+const char* PovEngine::ModeName() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return ModeNameOf(mode_);
+}
+
+bool PovEngine::ParseMode(const std::string& name, PovMode* out) {
+    if (!out) {
+        return false;
+    }
+    if (name == "off") {
+        *out = PovMode::kOff;
+    } else if (name == "dot" || name == "line") {
+        *out = PovMode::kDot;
+    } else if (name == "surface" || name == "band") {
+        *out = PovMode::kSurface;
+    } else if (name == "text" || name == "letter") {
+        *out = PovMode::kText;
+    } else if (name == "clock") {
+        *out = PovMode::kClock;
+    } else if (name == "face" || name == "emoji") {
+        *out = PovMode::kFace;
+    } else if (name == "image" || name == "icon" || name == "picture") {
+        *out = PovMode::kImage;
+    } else if (name == "breathe" || name == "breath") {
+        *out = PovMode::kBreathe;
+    } else if (name == "marquee" || name == "scroll") {
+        *out = PovMode::kMarquee;
+    } else if (name == "solid" || name == "static" || name == "all") {
+        *out = PovMode::kSolid;
+    } else if (name == "game" || name == "match") {
+        *out = PovMode::kGame;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool PovEngine::NeedsTrigger(PovMode mode) {
+    switch (mode) {
+        case PovMode::kText:
+        case PovMode::kClock:
+        case PovMode::kFace:
+        case PovMode::kImage:
+            return true;
+        default:
+            /* dot/surface 连续扫描即可；其余模式不需要触发 */
+            return false;
+    }
+}
+
+void PovEngine::SetModeLocked(PovMode mode) {
+    mode_ = mode;
+    win_anim_ = false;
+    lose_anim_ = false;
+    lose_done_ = false;
+    /* 切换模式后重新等一次挥动触发 */
+    scanning_ = false;
+    trigger_armed_ = false;
+    trigger_dir_ = 0;
+    strip_blanked_ = false;
+    trigger_interval_us_ = 0;
+    last_content_ms_ = NowMs();
+    switch (mode) {
+        case PovMode::kText:
+            text_cycle_ = true;
+            seq_index_ = 0;
+            RebuildFrameLocked();
+            break;
+        case PovMode::kClock:
+            last_clock_sec_ = -1;
+            RebuildFrameLocked();
+            break;
+        case PovMode::kFace:
+            face_index_ = 0;
+            RebuildFrameLocked();
+            break;
+        case PovMode::kImage:
+            image_kind_ = ImageKind::kIcon;
+            icon_name_ = "smiley";
+            RebuildFrameLocked();
+            break;
+        case PovMode::kGame:
+            win_announced_ = false;
+            game_.SetField(rows_);
+            game_.Start(DEEP_DOG_POV_GAME_DEFAULT_TOTAL, DEEP_DOG_POV_GAME_DEFAULT_SPEED, NowMs());
+            break;
+        default:
+            break;
+    }
+#if DEEP_DOG_POV_DEBUG_DUMP
+    DumpFrame(frame_, rows_, cols_);
+#endif
+}
+
+bool PovEngine::SetMode(const std::string& name) {
+    PovMode mode;
+    if (!ParseMode(name, &mode)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    SetModeLocked(mode);
+    ESP_LOGI(TAG, "pov mode=%s", ModeNameOf(mode));
+    return true;
+}
+
+void PovEngine::NextMode() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    int next = static_cast<int>(mode_) + 1;
+    if (next > static_cast<int>(PovMode::kGame)) {
+        next = 0;
+    }
+    SetModeLocked(static_cast<PovMode>(next));
+    ESP_LOGI(TAG, "pov next mode=%s", ModeNameOf(mode_));
+}
+
+bool PovEngine::SetColor(int r, int g, int b) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    color_.r = static_cast<uint8_t>(std::max(0, std::min(255, r)));
+    color_.g = static_cast<uint8_t>(std::max(0, std::min(255, g)));
+    color_.b = static_cast<uint8_t>(std::max(0, std::min(255, b)));
+    color_mode_ = PovColorMode::kSolid;
+    color_index_ = -1;
+    return true;
+}
+
+bool PovEngine::SetColorByName(const std::string& name) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (PovIsRainbowName(name.c_str())) {
+        color_mode_ = PovColorMode::kRainbow;
+        color_index_ = -1;
+        return true;
+    }
+    const int idx = PovColorIndexFromName(name.c_str());
+    if (idx < 0) {
+        return false;
+    }
+    color_ = kPovColors[idx].rgb;
+    color_mode_ = PovColorMode::kSolid;
+    color_index_ = idx;
+    return true;
+}
+
+void PovEngine::NextColor() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    int next = color_index_ + 1;
+    if (next < 0 || next > kPovColorCount) {
+        next = 0;
+    }
+    if (next == kPovColorCount) {
+        color_mode_ = PovColorMode::kRainbow;
+        color_index_ = -1;
+    } else {
+        color_ = kPovColors[next].rgb;
+        color_mode_ = PovColorMode::kSolid;
+        color_index_ = next;
+    }
+}
+
+bool PovEngine::SetBrightnessLevel(int level) {
+    level = std::max(0, std::min(DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL, level));
+    std::lock_guard<std::mutex> lk(mutex_);
+    level_ = level;
+    return true;
+}
+
+void PovEngine::NextBrightness() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    level_ = (level_ >= 6) ? 2 : (level_ + 1);
+}
+
+bool PovEngine::SetTiming(int columns, int interval_ms) {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (columns > 0) {
+            const int c = std::max(DEEP_DOG_POV_MIN_COLUMNS,
+                                   std::min(DEEP_DOG_POV_MAX_COLS, std::min(columns, rows_)));
+            changed = changed || (c != cols_);
+            cols_ = c;
+        }
+        if (interval_ms > 0) {
+            const int min_iv = strip2_ ? std::max(DEEP_DOG_POV_MIN_COLUMN_INTERVAL_MS,
+                                                  DEEP_DOG_POV_DUAL_MIN_INTERVAL_MS)
+                                       : DEEP_DOG_POV_MIN_COLUMN_INTERVAL_MS;
+            const int i = std::max(min_iv,
+                                   std::min(DEEP_DOG_POV_MAX_COLUMN_INTERVAL_MS, interval_ms));
+            changed = changed || (i != interval_ms_);
+            interval_ms_ = i;
+        }
+        game_.SetField(rows_);
+        if (changed) {
+            RebuildFrameLocked();
+        }
+    }
+    return changed || columns > 0 || interval_ms > 0;
+}
+
+void PovEngine::CycleInterval() {
+    static const int kPresets[] = {2, 3, 4, 6, 8, 12};
+    std::lock_guard<std::mutex> lk(mutex_);
+    int next = kPresets[0];
+    for (int p : kPresets) {
+        if (p > interval_ms_) {
+            next = p;
+            break;
+        }
+    }
+    if (strip2_) {
+        next = std::max(next, DEEP_DOG_POV_DUAL_MIN_INTERVAL_MS);
+    }
+    interval_ms_ = next;
+    ESP_LOGI(TAG, "pov interval=%dms", interval_ms_);
+}
+
+bool PovEngine::Configure(int row_offset, int flip_rows, int flip_cols, int band_len) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    bool rebuild = false;
+    if (row_offset >= 0) {
+        const int v = std::min(static_cast<int>(DEEP_DOG_POV_MAX_ROWS - 16), row_offset);
+        if (v != row_offset_) {
+            row_offset_ = v;
+            rebuild = true;
+        }
+    }
+    if (flip_rows >= 0) {
+        flip_rows_ = flip_rows != 0;
+    }
+    if (flip_cols >= 0) {
+        flip_cols_ = flip_cols != 0;
+    }
+    if (band_len > 0) {
+        band_len_ = std::max(1, std::min(rows_, band_len));
+    }
+    if (rebuild) {
+        RebuildFrameLocked();
+    }
+    return true;
+}
+
+void PovEngine::ToggleFlipRows() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    flip_rows_ = !flip_rows_;
+    ESP_LOGI(TAG, "pov flip_rows=%d", flip_rows_ ? 1 : 0);
+}
+
+void PovEngine::SetImuSwitch(DeepDogImuSwitch* sw) {
+    imu_switch_.store(sw);
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        scanning_ = false;
+        trigger_armed_ = false;
+        trigger_dir_ = 0;
+        strip_blanked_ = false;
+        trigger_interval_us_ = 0;
+        half_period_us_ = 0;
+        last_reversal_us_ = 0;
+    }
+    ESP_LOGI(TAG, "pov imu %s", sw ? "attached" : "detached");
+}
+
+bool PovEngine::SetSwing(int axis, int invert, int enable) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (axis >= 0) {
+        if (axis > 3) {
+            return false;
+        }
+        swing_axis_ = axis;
+    }
+    if (invert >= 0) {
+        swing_invert_ = invert != 0;
+    }
+    if (enable >= 0) {
+        swing_enable_ = enable != 0;
+    }
+    ESP_LOGI(TAG, "pov swing axis=%d invert=%d enable=%d", swing_axis_, swing_invert_ ? 1 : 0,
+             swing_enable_ ? 1 : 0);
+    return true;
+}
+
+bool PovEngine::SetTrigger(int enable, int axis, int min_dps) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (axis >= 0) {
+        if (axis > 3) {
+            return false;
+        }
+        swing_axis_ = axis;
+    }
+    if (min_dps > 0) {
+        trigger_min_dps_ = std::max(10, std::min(200, min_dps));
+    }
+    if (enable >= 0) {
+        trigger_enable_ = enable != 0;
+    }
+    if (!trigger_enable_) {
+        scanning_ = false;
+        trigger_armed_ = false;
+        trigger_dir_ = 0;
+        strip_blanked_ = false;
+        trigger_interval_us_ = 0;
+    }
+    ESP_LOGI(TAG, "pov trigger enable=%d axis=%d min_dps=%d", trigger_enable_ ? 1 : 0,
+             swing_axis_, trigger_min_dps_);
+    return true;
+}
+
+void PovEngine::SampleSwingLocked() {
+#if DEEP_DOG_IMU_ENABLE
+    if (!swing_enable_) {
+        return;
+    }
+    DeepDogImuSwitch* sw = imu_switch_.load();
+    if (!sw) {
+        return;
+    }
+    DeepDogImuRawData raw{};
+    bool ok = false;
+    sw->GetLatest(&raw, &ok);
+    if (!ok) {
+        return;
+    }
+    last_gyro_[0] = raw.gyro_x;
+    last_gyro_[1] = raw.gyro_y;
+    last_gyro_[2] = raw.gyro_z;
+
+    int axis = swing_axis_;
+    float g = 0.0f;
+    if (axis == 1) {
+        g = raw.gyro_x;
+    } else if (axis == 2) {
+        g = raw.gyro_y;
+    } else if (axis == 3) {
+        g = raw.gyro_z;
+    } else {
+        const float ax = fabsf(raw.gyro_x);
+        const float ay = fabsf(raw.gyro_y);
+        const float az = fabsf(raw.gyro_z);
+        if (ax >= ay && ax >= az) {
+            axis = 1;
+            g = raw.gyro_x;
+        } else if (ay >= az) {
+            axis = 2;
+            g = raw.gyro_y;
+        } else {
+            axis = 3;
+            g = raw.gyro_z;
+        }
+    }
+
+    if (fabsf(g) < static_cast<float>(DEEP_DOG_POV_SWING_THRESHOLD_DPS)) {
+        return;
+    }
+    bool reverse = g < 0.0f;
+    if (swing_invert_) {
+        reverse = !reverse;
+    }
+    const bool changed = (reverse != pending_swing_reverse_);
+    pending_swing_reverse_ = reverse;
+    const uint32_t now = NowMs();
+    if (changed || now - last_swing_log_ms_ >= 500) {
+        last_swing_log_ms_ = now;
+        ESP_LOGI(TAG, "pov swing gyro=(%d,%d,%d)dps axis=%d g=%d reverse=%d",
+                 static_cast<int>(raw.gyro_x), static_cast<int>(raw.gyro_y),
+                 static_cast<int>(raw.gyro_z), axis, static_cast<int>(g), reverse ? 1 : 0);
+    }
+#endif
+}
+
+bool PovEngine::PollTriggerLocked(int64_t now_us, bool* start_new) {
+    if (start_new) {
+        *start_new = false;
+    }
+#if DEEP_DOG_IMU_ENABLE
+    DeepDogImuSwitch* sw = imu_switch_.load();
+    if (!sw) {
+        return false;
+    }
+    DeepDogImuRawData raw{};
+    bool ok = false;
+    sw->GetLatest(&raw, &ok);
+    if (!ok) {
+        if (trigger_noimu_us_ == 0) {
+            trigger_noimu_us_ = now_us;
+        }
+        return false;
+    }
+    trigger_noimu_us_ = 0;
+    int axis = swing_axis_;
+    float g = 0.0f;
+    if (axis == 1) {
+        g = raw.gyro_x;
+    } else if (axis == 2) {
+        g = raw.gyro_y;
+    } else if (axis == 3) {
+        g = raw.gyro_z;
+    } else {
+        const float ax = fabsf(raw.gyro_x);
+        const float ay = fabsf(raw.gyro_y);
+        const float az = fabsf(raw.gyro_z);
+        if (ax >= ay && ax >= az) {
+            g = raw.gyro_x;
+        } else if (ay >= az) {
+            g = raw.gyro_y;
+        } else {
+            g = raw.gyro_z;
+        }
+    }
+    trigger_g_ = static_cast<int>(g);
+
+    if (fabsf(g) < static_cast<float>(trigger_min_dps_)) {
+        /* 静止：持续 300ms 后重新武装，保证「停下再挥」第一下也能起帧；
+         * 挥动途中的短暂过零不重置，避免破坏半周期测量。 */
+        if (trigger_armed_) {
+            if (trigger_still_us_ == 0) {
+                trigger_still_us_ = now_us;
+            } else if (now_us - trigger_still_us_ >= 300000) {
+                trigger_armed_ = false;
+                trigger_dir_ = 0;
+                trigger_still_us_ = 0;
+            }
+        }
+        return true;  /* 数据有效但没在挥动：保持状态，等下一次有效采样 */
+    }
+    trigger_still_us_ = 0;
+
+    int dir = (g >= 0.0f) ? 1 : -1;
+    if (swing_invert_) {
+        dir = -dir;
+    }
+
+    if (!trigger_armed_) {
+        /* 从静止开始挥动：第一下也触发一帧 */
+        trigger_armed_ = true;
+        trigger_dir_ = dir;
+        last_reversal_us_ = now_us;
+        if (start_new) {
+            *start_new = true;
+        }
+        return true;
+    }
+
+    if (dir == trigger_dir_) {
+        return true;
+    }
+
+    /* 方向翻转（去抖） */
+    const int64_t debounce_us = static_cast<int64_t>(DEEP_DOG_POV_TRIGGER_DEBOUNCE_MS) * 1000LL;
+    if (last_reversal_us_ > 0 && now_us - last_reversal_us_ < debounce_us) {
+        return true;
+    }
+
+    if (last_reversal_us_ > 0) {
+        const int64_t hp = now_us - last_reversal_us_;
+        if (hp > 60000 && hp < 3000000) {
+            half_period_us_ = (half_period_us_ > 0) ? (half_period_us_ * 7 + hp * 3) / 10 : hp;
+            const int cols = std::max(1, cols_);
+            int64_t iv = half_period_us_ * DEEP_DOG_POV_TRIGGER_SPAN_PERCENT / 100 / cols;
+            const int64_t min_iv = strip2_ ? 6000 : 2000;
+            if (iv < min_iv) {
+                iv = min_iv;
+            }
+            if (iv > 20000) {
+                iv = 20000;
+            }
+            trigger_interval_us_ = iv;
+        }
+    }
+    last_reversal_us_ = now_us;
+    trigger_dir_ = dir;
+    if (start_new) {
+        *start_new = true;
+    }
+    return true;
+#else
+    (void)now_us;
+    return false;
+#endif
+}
+
+bool PovEngine::ShowText(const std::string& text) {
+    std::string clean;
+    const int max_chars = std::max(1, std::min(DEEP_DOG_POV_TEXT_MAX_CHARS, cols_ / pov_font::kCellW));
+    for (char c : text) {
+        if (static_cast<int>(clean.size()) >= max_chars) {
+            break;
+        }
+        clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+    }
+    if (clean.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    mode_ = PovMode::kText;
+    text_cycle_ = false;
+    text_ = clean;
+    win_anim_ = false;
+    RebuildFrameLocked();
+    last_content_ms_ = NowMs();
+    return true;
+}
+
+bool PovEngine::ShowIcon(const std::string& name) {
+    if (!pov_icons::Known(name.c_str())) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        last_error_ = "E_ICON_NAME";
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    mode_ = PovMode::kImage;
+    image_kind_ = ImageKind::kIcon;
+    icon_name_ = name;
+    win_anim_ = false;
+    last_error_.clear();
+    RebuildFrameLocked();
+    return true;
+}
+
+bool PovEngine::ShowBitmap(const std::string& hex) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto rc = pov_bitmap::DecodeHex(hex.c_str(), hex.size(), frame_, rows_, cols_);
+    if (rc != pov_bitmap::Result::kOk) {
+        last_error_ = pov_bitmap::ErrorCode(rc);
+        return false;
+    }
+    last_error_.clear();
+    mode_ = PovMode::kImage;
+    image_kind_ = ImageKind::kBitmap;
+    win_anim_ = false;
+    return true;
+}
+
+std::string PovEngine::LastError() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return last_error_;
+}
+
+void PovEngine::RebuildFrameLocked() {
+    if (mode_ == PovMode::kImage && image_kind_ == ImageKind::kBitmap) {
+        return;
+    }
+    memset(frame_, 0, sizeof(frame_));
+    pal_.n = 0;
+    pal_.c[0] = {0, 0, 0};
+    pal_.n = 1;
+
+    switch (mode_) {
+        case PovMode::kText: {
+            if (text_cycle_) {
+                static const char kSeq[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                const int n = static_cast<int>(sizeof(kSeq)) - 1;
+                char one[2] = {kSeq[seq_index_ % n], '\0'};
+                pov_font::RenderText(one, frame_, rows_, cols_, row_offset_, 1);
+            } else {
+                pov_font::RenderText(text_.c_str(), frame_, rows_, cols_, row_offset_, 1);
+            }
+            break;
+        }
+        case PovMode::kClock: {
+            char buf[16];
+            FillClock(buf, sizeof(buf));
+            pov_font::RenderText(buf, frame_, rows_, cols_, row_offset_, 1);
+            /* 按实际排版算出冒号所在的列区间，供互补色渲染使用 */
+            clock_colon_x_[0] = clock_colon_x_[1] = -1;
+            int n = static_cast<int>(strlen(buf));
+            const int max_by_cols = cols_ / pov_font::kCellW;
+            if (n > max_by_cols) {
+                n = max_by_cols;
+            }
+            if (n > DEEP_DOG_POV_TEXT_MAX_CHARS) {
+                n = DEEP_DOG_POV_TEXT_MAX_CHARS;
+            }
+            int start = (cols_ - n * pov_font::kCellW) / 2;
+            if (start < 0) {
+                start = 0;
+            }
+            int slot = 0;
+            for (int i = 0; i < n && slot < 2; ++i) {
+                if (buf[i] == ':') {
+                    clock_colon_x_[slot++] = start + i * pov_font::kCellW;
+                }
+            }
+            break;
+        }
+        case PovMode::kFace: {
+            const int face_size = std::min(DEEP_DOG_POV_FACE_SIZE, std::min(rows_, cols_));
+            const int fx = (cols_ - face_size) / 2;
+            pov_icons::RenderFaceAt(
+                static_cast<pov_icons::Face>(face_index_ % static_cast<int>(pov_icons::Face::kCount)),
+                frame_, rows_, cols_, fx, 0, face_size, face_size, &pal_);
+            break;
+        }
+        case PovMode::kImage:
+            if (image_kind_ == ImageKind::kIcon) {
+                if (!pov_icons::Render(icon_name_.c_str(), frame_, rows_, cols_, &pal_)) {
+                    pov_icons::Render("smiley", frame_, rows_, cols_, &pal_);
+                }
+            } else if (image_kind_ == ImageKind::kFireworks) {
+                pov_icons::RenderFireworks(firework_phase_ < 0 ? 0 : firework_phase_, frame_, rows_,
+                                           cols_, &pal_);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void PovEngine::UpdateContentLocked(uint32_t now_ms, std::string* announce) {
+    now_ms_ = now_ms;
+    if (win_anim_) {
+        if (static_cast<int32_t>(now_ms - win_start_ms_) >= DEEP_DOG_POV_WIN_ANIM_MS) {
+            win_anim_ = false;
+            mode_ = PovMode::kImage;
+            image_kind_ = ImageKind::kIcon;
+            icon_name_ = "trophy";
+            RebuildFrameLocked();
+        } else {
+            mode_ = PovMode::kImage;
+            const int phase = static_cast<int>((now_ms - win_start_ms_) / 250);
+            if (image_kind_ != ImageKind::kFireworks || phase != firework_phase_) {
+                image_kind_ = ImageKind::kFireworks;
+                firework_phase_ = phase;
+                memset(frame_, 0, sizeof(frame_));
+                pal_.n = 0;
+                pal_.c[0] = {0, 0, 0};
+                pal_.n = 1;
+                pov_icons::RenderFireworks(phase & 3, frame_, rows_, cols_, &pal_);
+            }
+        }
+        return;
+    }
+
+    if (mode_ == PovMode::kGame) {
+        game_.Update(now_ms);
+        return;
+    }
+    if (mode_ == PovMode::kText && text_cycle_) {
+        if (static_cast<int32_t>(now_ms - last_content_ms_) >= DEEP_DOG_POV_CHAR_HOLD_MS) {
+            last_content_ms_ = now_ms;
+            seq_index_ = (seq_index_ + 1) % 36;
+            RebuildFrameLocked();
+        }
+    } else if (mode_ == PovMode::kClock) {
+        const int sec = static_cast<int>(now_ms / 1000);
+        if (sec != last_clock_sec_) {
+            last_clock_sec_ = sec;
+            RebuildFrameLocked();
+        }
+    } else if (mode_ == PovMode::kFace) {
+        if (static_cast<int32_t>(now_ms - last_content_ms_) >= DEEP_DOG_POV_FACE_HOLD_MS) {
+            last_content_ms_ = now_ms;
+            face_index_ = (face_index_ + 1) % static_cast<int>(pov_icons::Face::kCount);
+            RebuildFrameLocked();
+        }
+    }
+}
+
+void PovEngine::StartWinLocked(uint32_t now_ms) {
+    mode_ = PovMode::kGame;
+    win_anim_ = true;
+    lose_anim_ = false;
+    win_start_ms_ = now_ms;
+}
+
+void PovEngine::RenderColumnLocked(int col, StripColor* out) {
+    const uint32_t now = now_ms_;
+    const int scale = level_ * DEEP_DOG_POV_BRIGHTNESS_CAP / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL;
+    const bool rainbow = (color_mode_ == PovColorMode::kRainbow);
+    /* 挥动类：色相随列（一次挥动一道彩虹弧）；静态类：走 SlowRainbow 渐变 */
+    const bool rainbow_swept =
+        rainbow && (mode_ == PovMode::kDot || mode_ == PovMode::kSurface ||
+                    mode_ == PovMode::kText || mode_ == PovMode::kClock ||
+                    mode_ == PovMode::kImage);
+    const bool rainbow_static =
+        rainbow && (mode_ == PovMode::kSolid || mode_ == PovMode::kBreathe ||
+                    mode_ == PovMode::kMarquee);
+    PovRgb base = color_;
+    if (rainbow_swept) {
+        base = PovHsvToRgb(cols_ > 0 ? (360.0f * col / cols_) : 0.0f, 1.0f, 1.0f);
+    }
+
+    int flash_pos = -1;
+    const bool flash = game_.HitFlash(now, &flash_pos);
+
+    for (int iy = 0; iy < rows_; ++iy) {
+        PovRgb px{0, 0, 0};
+        PovRgb px_base = base;
+        if (rainbow_static) {
+            px_base = SlowRainbow(iy, rows_, now);
+        }
+        switch (mode_) {
+            case PovMode::kDot:
+                if (iy == 0) {
+                    px = px_base;
+                }
+                break;
+            case PovMode::kSurface:
+                if (iy < band_len_) {
+                    px = px_base;
+                }
+                break;
+            case PovMode::kText:
+            case PovMode::kClock: {
+                if (frame_[iy * kStride + col] != 0) {
+                    px = px_base;
+                    /* 时钟冒号用互补色区分，一眼看清（冒号列区间在重建帧时算好） */
+                    if (mode_ == PovMode::kClock) {
+                        for (int k = 0; k < 2 && clock_colon_x_[k] >= 0; ++k) {
+                            if (col >= clock_colon_x_[k] &&
+                                col < clock_colon_x_[k] + pov_font::kCellW) {
+                                px = ContrastColor(px_base);
+                                break;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            case PovMode::kImage: {
+                const uint8_t idx = frame_[iy * kStride + col];
+                if (idx != 0) {
+                    if (image_kind_ == ImageKind::kBitmap || idx >= pal_.n) {
+                        px = px_base;
+                    } else {
+                        px = pal_.c[idx];
+                    }
+                }
+                break;
+            }
+            case PovMode::kFace: {
+                const uint8_t idx = frame_[iy * kStride + col];
+                if (idx != 0 && idx < pal_.n) {
+                    px = pal_.c[idx];
+                }
+                break;
+            }
+            case PovMode::kBreathe: {
+                const float ph = static_cast<float>(now % DEEP_DOG_POV_BREATHE_PERIOD_MS) /
+                                 static_cast<float>(DEEP_DOG_POV_BREATHE_PERIOD_MS);
+                const float f = 0.5f - 0.5f * cosf(ph * 6.2831853f);
+                px = {static_cast<uint8_t>(px_base.r * f), static_cast<uint8_t>(px_base.g * f),
+                      static_cast<uint8_t>(px_base.b * f)};
+                break;
+            }
+            case PovMode::kMarquee: {
+                const int pos = static_cast<int>((now / DEEP_DOG_POV_MARQUEE_STEP_MS) % rows_);
+                if (((iy - pos + rows_) % rows_) < band_len_) {
+                    px = px_base;
+                }
+                break;
+            }
+            case PovMode::kSolid:
+                px = px_base;
+                break;
+            case PovMode::kGame: {
+                /* 静态一维场：无视 col，整条灯珠 = 游戏场地（1 灯 = 1 球） */
+                if (win_anim_) {
+                    const int ci = (iy / 3 + static_cast<int>(now / 120)) % DEEP_DOG_POV_GAME_COLOR_COUNT;
+                    px = kPovColors[ci].rgb;
+                    break;
+                }
+                if (lose_anim_) {
+                    px = ((now / 200) & 1u) ? PovRgb{255, 0, 0} : PovRgb{0, 0, 0};
+                    break;
+                }
+                for (const auto& b : game_.Balls()) {
+                    if (b.pos == iy) {
+                        const uint8_t ci =
+                            (b.stacked && ((now / 300) & 1u) != 0) ? b.c2 : b.c1;
+                        if (ci < kPovColorCount) {
+                            px = kPovColors[ci].rgb;
+                        }
+                        break;
+                    }
+                }
+                if (game_.ShotActive() && game_.ShotPos() == iy) {
+                    const uint8_t ci = game_.ShotColor();
+                    if (ci < kPovColorCount) {
+                        px = kPovColors[ci].rgb;
+                    }
+                }
+                if (flash && flash_pos == iy) {
+                    px = {255, 255, 255};
+                }
+                break;
+            }
+            case PovMode::kOff:
+            default:
+                break;
+        }
+
+        const int dst = flip_rows_ ? (rows_ - 1 - iy) : iy;
+        out[dst] = {ScaleByte(px.r, scale), ScaleByte(px.g, scale), ScaleByte(px.b, scale)};
+    }
+}
+
+void PovEngine::GameStart(int total, int speed) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    mode_ = PovMode::kGame;
+    image_kind_ = ImageKind::kNone;
+    win_anim_ = false;
+    win_announced_ = false;
+    lose_anim_ = false;
+    lose_done_ = false;
+    scanning_ = false;
+    trigger_armed_ = false;
+    strip_blanked_ = false;
+    game_.SetField(rows_);
+    game_.Start(total, speed, NowMs());
+    ESP_LOGI(TAG, "pov game start total=%d speed=%d", game_.Total(), game_.Speed());
+}
+
+void PovEngine::GameStop() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    game_.Stop();
+    win_anim_ = false;
+    lose_anim_ = false;
+    lose_done_ = false;
+    mode_ = PovMode::kSolid;
+    ESP_LOGI(TAG, "pov game stop");
+}
+
+void PovEngine::ToggleGame() {
+    bool active;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        active = game_.Active();
+    }
+    if (active) {
+        GameStop();
+    } else {
+        GameStart(DEEP_DOG_POV_GAME_DEFAULT_TOTAL, 3);
+    }
+}
+
+bool PovEngine::GameSetSpeed(int level) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (level < 1 || level > 5) {
+        return false;
+    }
+    game_.SetSpeed(level);
+    return true;
+}
+
+std::string PovEngine::GameShoot(const std::string& color) {
+    const int ci = PovColorIndexFromName(color.c_str());
+    if (ci < 0 || ci >= DEEP_DOG_POV_GAME_COLOR_COUNT) {
+        return "{\"result\":\"error\",\"message\":\"E_COLOR\"}";
+    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    const PovGame::ShotResult r = game_.Shoot(ci, NowMs());
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{\"result\":\"error\"}";
+    }
+    cJSON_AddStringToObject(root, "result", r.result);
+    cJSON_AddNumberToObject(root, "cleared", r.cleared);
+    cJSON_AddNumberToObject(root, "total", r.total);
+    cJSON_AddNumberToObject(root, "left", r.left);
+    cJSON_AddBoolToObject(root, "won", game_.Won());
+    const std::string json = DumpJson(root);
+    return json.empty() ? "{\"result\":\"error\"}" : json;
+}
+
+std::string PovEngine::StatusJson() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddStringToObject(root, "mode", ModeNameOf(mode_));
+    cJSON_AddNumberToObject(root, "mode_index", static_cast<int>(mode_));
+    cJSON_AddStringToObject(root, "color_mode",
+                            color_mode_ == PovColorMode::kRainbow ? "rainbow" : "solid");
+    cJSON_AddNumberToObject(root, "r", color_.r);
+    cJSON_AddNumberToObject(root, "g", color_.g);
+    cJSON_AddNumberToObject(root, "b", color_.b);
+    cJSON_AddNumberToObject(root, "level", level_);
+    cJSON_AddNumberToObject(root, "brightness",
+                            level_ * DEEP_DOG_POV_BRIGHTNESS_CAP / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL);
+    cJSON_AddNumberToObject(root, "columns", cols_);
+    cJSON_AddNumberToObject(root, "interval_ms", interval_ms_);
+    cJSON_AddNumberToObject(root, "row_offset", row_offset_);
+    cJSON_AddBoolToObject(root, "flip_rows", flip_rows_);
+    cJSON_AddBoolToObject(root, "flip_cols", flip_cols_);
+    cJSON_AddNumberToObject(root, "band_len", band_len_);
+    cJSON_AddNumberToObject(root, "rows", rows_);
+    cJSON_AddNumberToObject(root, "surfaces", strip2_ ? 2 : 1);
+    cJSON_AddBoolToObject(root, "ok", strip_ != nullptr);
+    cJSON_AddNumberToObject(root, "gyro_x", static_cast<int>(last_gyro_[0]));
+    cJSON_AddNumberToObject(root, "gyro_y", static_cast<int>(last_gyro_[1]));
+    cJSON_AddNumberToObject(root, "gyro_z", static_cast<int>(last_gyro_[2]));
+    cJSON_AddNumberToObject(root, "swing_axis", swing_axis_);
+    cJSON_AddBoolToObject(root, "swing_invert", swing_invert_);
+    cJSON_AddBoolToObject(root, "swing_enable", swing_enable_);
+    cJSON_AddBoolToObject(root, "swing_reverse", swing_reverse_);
+    cJSON_AddBoolToObject(root, "trigger_enable", trigger_enable_);
+    cJSON_AddBoolToObject(root, "trigger_active", scanning_);
+    cJSON_AddNumberToObject(root, "trigger_dir", trigger_dir_);
+    cJSON_AddNumberToObject(root, "trigger_g", trigger_g_);
+    cJSON_AddNumberToObject(root, "trigger_interval_ms",
+                            static_cast<int>((trigger_interval_us_ > 0 ? trigger_interval_us_
+                                                                       : static_cast<int64_t>(interval_ms_) * 1000) /
+                                             1000));
+    cJSON_AddNumberToObject(root, "half_period_ms", static_cast<int>(half_period_us_ / 1000));
+    AddGameToJson(root, game_);
+    return DumpJson(root);
+}
+
+std::string PovEngine::GameStatusJson() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    AddGameToJson(root, game_);
+    return DumpJson(root);
+}
+
+#endif  // DEEP_DOG_POV_ENABLE

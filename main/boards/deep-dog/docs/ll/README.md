@@ -51,3 +51,6 @@
 | [LL-008](./LL-008-subinstance-cmd-flat-field.md) | 多实例写入 `<sub>_<point>` 与注册表 id `module.<sub>.<point>` 不一致 | 子实例 / has_sub_instances / cmd 扁平字段 / 契约与实现漂移 / 单实例用例掩盖 |
 | [LL-009](./LL-009-stack-trim-use-steady-state-hwm.md) | 裁任务栈必须用「稳态」stack_hwm | stack_hwm / 低估 / 栈裁剪 / 串口只打 Top8 / TLS 重连 / diagnostics |
 | [LL-010](./LL-010-can-rx-gated-by-motor-enable.md) | CAN 收帧任务被 MOTOR_ENABLE 门控，关电机后「看着还在、实际收不到帧」 | CanRxTask / MOTOR_ENABLE / tunnel 无帧 / Bus-Off 不自愈 / 半条链路 |
+| [LL-011](./LL-011-wsmcp-after-activation.md) | WS-MCP 要等激活后启动，且串口一开就复位 | WS-MCP 8080 / post-activation / No route to host / 串口 DTR/RTS / POV 测试 |
+| [LL-012](./LL-012-pov-starves-audio-afe.md) | POV 忙等任务优先级高于 audio_afe，导致语音唤醒失效 | POV / 忙等 / 任务优先级 / audio_afe / WakeNet 漏检 |
+| [LL-013](./LL-013-pov-trigger-idle-busywait-wdt.md) | POV 触发模式空闲忙等，饿死 IDLE1 触发 Task WDT | task_wdt / IDLE1 / pov_scan / 忙等 / vTaskDelay / 触发同步 |

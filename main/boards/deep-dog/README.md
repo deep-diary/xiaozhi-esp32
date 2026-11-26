@@ -63,6 +63,7 @@ main/boards/deep-dog/
 ├── esp_sparkbot_board.cc     # 板级编排
 ├── can/ motor/ leg/ dog/ trajectory/
 ├── uart/ led/ servo/ gimbal/ arm/ rs485/ io_ext/ ad/   # 引出脚相关占位
+├── pov/                      # 摇摇棒（视觉暂留，POV 剖面默认）
 ├── mqtt/ vision/ face_ai/ http-server/ …
 └── docs/                     # 板级文档汇总根（requirements/ + interface/ + ll/）
 ```

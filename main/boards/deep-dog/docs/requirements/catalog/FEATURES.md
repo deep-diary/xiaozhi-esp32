@@ -585,6 +585,38 @@
 
 ---
 
+## pov · 摇摇棒（F1450–F1499）
+
+| F-ID | 功能点 | slug | 路线图ID | 出处 | 通道 | 状态 |
+|------|--------|------|----------|------|------|------|
+| F1450 | POV 初始化（GPIO48/64 珠/RMT/扫描任务） | pov-init | POV-01 | pov/POV-01-overview-and-hardware.md | 串口 | 已实现 |
+| F1451 | 精确列扫描（2–20ms，可翻转列） | pov-scan-timing | POV-01 | pov/POV-02-render-modes.md | 串口 | 已实现 |
+| F1452 | 模式1 点成线（棒尖 1 颗） | pov-mode-dot | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1453 | 模式2 线成面（棒尖 N 颗） | pov-mode-surface | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1454 | 模式3 数字/字母（8×16 字库） | pov-mode-text | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1455 | 模式4 幻影时钟（MM:SS，冒号互补色） | pov-mode-clock | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1456 | 模式5 四个表情 2s 循环 | pov-mode-face | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1457 | 模式6 画面：内置彩色图标 | pov-mode-icon | POV-01 | pov/POV-04-font-icon-bitmap.md | 人工 | 已实现 |
+| F1458 | 模式6 画面：64×64 hex 位图 | pov-mode-bitmap | POV-01 | pov/POV-04-font-icon-bitmap.md | WS-MCP | 已实现 |
+| F1459 | 模式7 呼吸灯 | pov-mode-breathe | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1460 | 模式8 跑马灯 | pov-mode-marquee | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1461 | 模式9 全亮 | pov-mode-solid | POV-01 | pov/POV-02-render-modes.md | 人工 | 已实现 |
+| F1462 | 模式10 消消乐：静态 1 维爬行（1 灯 1 球，近端判负） | pov-game-field | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+| F1463 | 模式10 消消乐：发射体飞行/同色消除/异色叠加（异步） | pov-game-shoot | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+| F1464 | 模式10 消消乐：5 档速度 | pov-game-speed | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+| F1465 | 模式10 通关事件 `pov_game:win` | pov-game-win | POV-01 | pov/POV-03-control-mcp.md | 串口 | 已实现 |
+| F1466 | MCP `self.pov.*` 13 工具 | pov-mcp | POV-01 | pov/POV-03-control-mcp.md | WS-MCP | 已实现 |
+| F1467 | 触摸三键（模式/颜色/间隔/亮度/翻转/游戏） | pov-touch | POV-01 | pov/POV-03-control-mcp.md | 人工 | 已实现 |
+| F1468 | 亮度上限与颜色/彩虹 | pov-style | POV-01 | pov/POV-01-overview-and-hardware.md | WS-MCP | 已实现 |
+| F1469 | 现场翻转/行偏移/带宽配置 | pov-layout | POV-01 | pov/POV-03-control-mcp.md | WS-MCP | 已实现 |
+| F1470 | POV 编译剖面（默认，38/48 独占） | pov-profile | POV-01 | pov/POV-01-overview-and-hardware.md | 串口 | 已实现 |
+| F1471 | 双面单棒同画面（背面列镜像，默认关） | pov-dual-surface | POV-02 | pov/POV-05-product-roadmap.md | 内部 | 部分实现（待双条硬件） |
+| F1472 | IMU 摆动方向镜像（相位同步/128 列待办） | pov-imu-sync | POV-03 | pov/POV-05-product-roadmap.md | WS-MCP | 部分实现 |
+| F1473 | 挥动触发同步（换向起帧/自适应列间隔/静止熄灭） | pov-trigger-sync | POV-03 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+| F1474 | 消消乐连续队列 + 异步发射体 | pov-game-projectile | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+
+---
+
 ## 汇总
 
 - 功能点总数：见 [TESTS.md](./TESTS.md) 顶部统计（脚本生成时同步更新）。
