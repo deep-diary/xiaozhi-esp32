@@ -10,14 +10,23 @@ from dogtest.registry import case
 POV_TOOLS = [
     "self.pov.get_status",
     "self.pov.set_mode",
+    "self.pov.next_mode",
     "self.pov.set_style",
     "self.pov.set_timing",
     "self.pov.configure",
     "self.pov.set_swing",
     "self.pov.set_trigger",
+    "self.pov.set_sound",
     "self.pov.show_text",
+    "self.pov.show_words",
+    "self.pov.show_judge",
     "self.pov.show_icon",
     "self.pov.show_bitmap",
+    "self.pov.word_start",
+    "self.pov.word_answer",
+    "self.pov.word_next",
+    "self.pov.word_status",
+    "self.pov.word_stop",
     "self.pov.game_start",
     "self.pov.game_shoot",
     "self.pov.game_set_speed",
@@ -95,12 +104,12 @@ def tc_pov_timing(ctx):
     ctx.log(json.dumps(st, ensure_ascii=False)[:200])
 
 
-@case("TC1452-pov-modes", "F1452", "pov", "10 个模式切换",
+@case("TC1452-pov-modes", "F1452", "pov", "16 个模式切换",
       "WS-MCP", "set_mode 全部返回 true 且回读", needs=("wsmcp",))
 def tc_pov_modes(ctx):
     _require_pov(ctx)
-    modes = ["off", "dot", "surface", "text", "clock", "face", "image",
-             "breathe", "marquee", "solid"]
+    modes = ["off", "dot", "surface", "text", "clock", "words", "speak", "face",
+             "image", "sound", "flow", "sparkle", "breathe", "marquee", "solid", "game"]
     for mode in modes:
         ok = _text(_call(ctx, "self.pov.set_mode", {"mode": mode}))
         ctx.check(ok == "true", f"set_mode {mode} -> {ok}")
@@ -170,7 +179,7 @@ def tc_pov_trigger(ctx):
 
 
 @case("TC1462-pov-game-start", "F1462", "pov", "消消乐开局",
-      "WS-MCP", "game_start 后 active=true", needs=("wsmcp",))
+      "WS-MCP", "game_start 后 active=true；colors 为红/绿/蓝 3 色", needs=("wsmcp",))
 def tc_pov_game_start(ctx):
     _require_pov(ctx)
     st = _json_text(ctx, "self.pov.game_start", {"total": 10, "speed": 2})
@@ -178,22 +187,26 @@ def tc_pov_game_start(ctx):
     game = st.get("game") or {}
     ctx.check(game.get("active") is True, f"active={game.get('active')}")
     ctx.check(game.get("total") == 10, f"total={game.get('total')}")
+    colors = game.get("colors") or []
+    ctx.check(len(colors) == 3 and colors[:3] == ["红", "绿", "蓝"],
+              f"colors={colors}")
 
 
 @case("TC1463-pov-game-shoot", "F1463", "pov", "发射与颜色校验",
-      "WS-MCP", "合法颜色返回 fire/busy；非法颜色 error；last_result 更新", needs=("wsmcp",))
+      "WS-MCP", "红返回 fire/busy；青/橙返回 E_COLOR；last_result 更新", needs=("wsmcp",))
 def tc_pov_game_shoot(ctx):
     _require_pov(ctx)
-    _call(ctx, "self.pov.game_start", {"total": 10, "speed": 3})
+    _call(ctx, "self.pov.game_start", {"total": 10, "speed": 5})
     st = _json_text(ctx, "self.pov.game_shoot", {"color": "红"})
     ctx.check(st is not None, "game_shoot 返回非 JSON")
     ctx.check(st.get("result") in ("fire", "busy", "miss", "won", "lost", "inactive"),
               f"result={st.get('result')}")
-    bad = _json_text(ctx, "self.pov.game_shoot", {"color": "not-a-color"})
-    ctx.check(bad is not None and bad.get("result") == "error",
-              f"非法颜色未报错：{bad}")
+    for bad_color in ("青", "橙", "not-a-color"):
+        bad = _json_text(ctx, "self.pov.game_shoot", {"color": bad_color})
+        ctx.check(bad is not None and bad.get("result") == "error",
+                  f"非法颜色 {bad_color} 未报错：{bad}")
     last = None
-    for _ in range(40):
+    for _ in range(60):
         time.sleep(0.1)
         last = _game(ctx).get("last_result")
         if last in ("clear", "stack", "miss"):
@@ -228,14 +241,121 @@ def tc_pov_projectile(ctx):
 
 
 @case("TC1464-pov-game-speed", "F1464", "pov", "速度档位",
-      "WS-MCP", "game_set_speed(5) 后回读 5", needs=("wsmcp",))
+      "WS-MCP", "1–5 档对应 step_ms 6000/2250/1200/800/600", needs=("wsmcp",))
 def tc_pov_game_speed(ctx):
     _require_pov(ctx)
-    ctx.check(_text(_call(ctx, "self.pov.game_set_speed", {"level": 5})) == "true",
-              "set_speed 失败")
-    st = _json_text(ctx, "self.pov.game_status")
-    ctx.check(st is not None, "game_status 非 JSON")
-    ctx.check((st.get("game") or {}).get("speed") == 5,
-              f"speed={(st.get('game') or {}).get('speed')}")
+    expect = {1: 6000, 2: 2250, 3: 1200, 4: 800, 5: 600}
+    for level, step in expect.items():
+        ctx.check(_text(_call(ctx, "self.pov.game_set_speed", {"level": level})) == "true",
+                  f"set_speed({level}) 失败")
+        st = _json_text(ctx, "self.pov.game_status")
+        ctx.check(st is not None, "game_status 非 JSON")
+        game = st.get("game") or {}
+        ctx.check(game.get("speed") == level, f"speed={game.get('speed')}")
+        ctx.check(game.get("step_ms") == step, f"L{level} step_ms={game.get('step_ms')} 期望 {step}")
     _call(ctx, "self.pov.game_set_speed", {"level": 2})
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1475-pov-word-game", "F1478", "pov", "猜单词状态机",
+      "WS-MCP", "start→连错3次 reveal→next 换词；未揭示不泄露 meaning", needs=("wsmcp",))
+def tc_pov_word_game(ctx):
+    _require_pov(ctx)
+    st = _json_text(ctx, "self.pov.word_start")
+    ctx.check(st is not None and st.get("active") is True, f"word_start={st}")
+    ctx.check(bool(st.get("word")), "word 为空")
+    ctx.check(bool(st.get("meaning")), "word_start 应返回 meaning 供判分")
+
+    ws = _json_text(ctx, "self.pov.word_status")
+    w = (ws or {}).get("word") or {}
+    ctx.check(not w.get("meaning"), f"未揭示不应泄露 meaning：{w}")
+
+    r = None
+    for _ in range(3):
+        r = _json_text(ctx, "self.pov.word_answer", {"correct": False})
+        ctx.check(r is not None, "word_answer 非 JSON")
+    ctx.check(r.get("result") == "reveal", f"第3次错误应为 reveal：{r}")
+    ctx.check(bool(r.get("meaning")), "reveal 应返回 meaning")
+
+    n = _json_text(ctx, "self.pov.word_next")
+    ctx.check(n is not None and n.get("result") == "next", f"word_next={n}")
+    ctx.check(_text(_call(ctx, "self.pov.word_stop")) == "true", "word_stop 失败")
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+    ctx.log(f"word game ok, reveal={r.get('result')}")
+
+
+@case("TC1476-pov-speak", "F1479", "pov", "英文跟读分页",
+      "WS-MCP", "show_words 多页；get_status.mode==speak", needs=("wsmcp",))
+def tc_pov_speak(ctx):
+    _require_pov(ctx)
+    st = _json_text(ctx, "self.pov.show_words", {"text": "HELLO WORLD"})
+    ctx.check(st is not None, "show_words 非 JSON")
+    ctx.check(st.get("pages", 0) >= 2, f"pages={st.get('pages')}")
+    s = _json_text(ctx, "self.pov.get_status")
+    ctx.check((s or {}).get("mode") == "speak", f"mode={(s or {}).get('mode')}")
+    ctx.log(f"pages={st.get('pages')} page_ms={st.get('page_ms')}")
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1477-pov-judge", "F1480", "pov", "判分反馈",
+      "WS-MCP", "check/cross 图标可用；show_judge 返回 true", needs=("wsmcp",))
+def tc_pov_judge(ctx):
+    _require_pov(ctx)
+    ctx.check(_text(_call(ctx, "self.pov.show_icon", {"name": "check"})) == "true",
+              "show_icon check 失败")
+    ctx.check(_text(_call(ctx, "self.pov.show_icon", {"name": "cross"})) == "true",
+              "show_icon cross 失败")
+    ctx.check(_text(_call(ctx, "self.pov.show_judge", {"ok": True})) == "true",
+              "show_judge ok=true 失败")
+    ctx.check(_text(_call(ctx, "self.pov.show_judge", {"ok": False})) == "true",
+              "show_judge ok=false 失败")
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1478-pov-sound", "F1481", "pov", "识音亮灯配置",
+      "WS-MCP", "set_sound 切换源；get_status 含 sound_*；静音 sound_lit=0", needs=("wsmcp",))
+def tc_pov_sound(ctx):
+    _require_pov(ctx)
+    ctx.check(_text(_call(ctx, "self.pov.set_sound", {"source": 0, "gain": 100})) == "true",
+              "set_sound 音量失败")
+    ctx.check(_text(_call(ctx, "self.pov.set_sound", {"source": 1, "gain": 100})) == "true",
+              "set_sound 音高失败")
+    _call(ctx, "self.pov.set_mode", {"mode": "sound"})
+    time.sleep(1.5)
+    st = _json_text(ctx, "self.pov.get_status")
+    ctx.check(st is not None, "get_status 非 JSON")
+    for key in ("sound_source", "sound_level", "sound_pitch_hz", "sound_lit"):
+        ctx.check(key in st, f"status 缺少 {key}")
+    ctx.check(st.get("sound_source") == 1, f"sound_source={st.get('sound_source')}")
+    ctx.check(st.get("sound_lit", -1) <= 3, f"静音时 sound_lit={st.get('sound_lit')}")
+    ctx.log(f"level={st.get('sound_level')} pitch={st.get('sound_pitch_hz')} "
+            f"lit={st.get('sound_lit')}")
+    _call(ctx, "self.pov.set_sound", {"source": 0})
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1479-pov-next-mode", "F1475", "pov", "下一模式",
+      "WS-MCP", "连续 next_mode 16 次回到起点", needs=("wsmcp",))
+def tc_pov_next_mode(ctx):
+    _require_pov(ctx)
+    start = (_json_text(ctx, "self.pov.get_status") or {}).get("mode")
+    cur = start
+    for _ in range(16):
+        r = _json_text(ctx, "self.pov.next_mode")
+        ctx.check(r is not None and isinstance(r.get("mode"), str) and r.get("index", -1) >= 0,
+                  f"next_mode 返回异常：{r}")
+        cur = r.get("mode")
+    ctx.check(cur == start, f"16 次应回到起点：start={start} end={cur}")
+    ctx.log(f"cycle start={start} end={cur}")
+
+
+@case("TC1480-pov-ambient", "F1482", "pov", "氛围灯模式",
+      "WS-MCP", "set_mode(flow/sparkle) 生效且回读", needs=("wsmcp",))
+def tc_pov_ambient(ctx):
+    _require_pov(ctx)
+    for mode in ("flow", "sparkle"):
+        ctx.check(_text(_call(ctx, "self.pov.set_mode", {"mode": mode})) == "true",
+                  f"set_mode {mode} 失败")
+        st = _json_text(ctx, "self.pov.get_status")
+        ctx.check((st or {}).get("mode") == mode, f"mode={(st or {}).get('mode')}")
     _call(ctx, "self.pov.set_mode", {"mode": "dot"})

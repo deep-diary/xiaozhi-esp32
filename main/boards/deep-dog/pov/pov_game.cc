@@ -71,7 +71,9 @@ void PovGame::SetSpeed(int level) {
 }
 
 int PovGame::StepMs() const {
-    static const int kMs[5] = {600, 450, 320, 220, 150};
+    static const int kMs[5] = {DEEP_DOG_POV_GAME_SPEED_1_MS, DEEP_DOG_POV_GAME_SPEED_2_MS,
+                               DEEP_DOG_POV_GAME_SPEED_3_MS, DEEP_DOG_POV_GAME_SPEED_4_MS,
+                               DEEP_DOG_POV_GAME_SPEED_5_MS};
     return kMs[speed_ - 1];
 }
 

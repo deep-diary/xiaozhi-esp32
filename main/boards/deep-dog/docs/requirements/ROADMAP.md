@@ -53,6 +53,8 @@
 | **POV-01** | 摇摇棒 v1（单条 64 珠，10 模式 + MCP + 触摸） | [pov/](./pov/README.md) | CIRCULAR_STRIP · SNTP · M01 | **已落地**（编译/烧录/WS-MCP 9 用例 PASS；实物观感待验收） |
 | **POV-02** | 摇摇棒双面/双条（GPIO48+38，mirror/dual-layer） | [pov/POV-05](./pov/POV-05-product-roadmap.md) | POV-01 | 待办 |
 | **POV-03** | 摇摇棒四条 + IMU 摆动同步 / 128 列 | [pov/POV-05](./pov/POV-05-product-roadmap.md) | POV-02 · D9 | **部分实现**（IMU 摆动方向镜像已落地；摆幅相位同步/128 列远期） |
+| **POV-06** | 教学模式：猜单词 + 英文跟读显示（✓/✗ 反馈） | [pov/POV-06](./pov/POV-06-teaching-modes.md) | POV-01 | 本轮实施 |
+| **POV-07** | 识音亮灯（音量/音高）+ 氛围灯效（双向流星/星光闪烁） | [pov/POV-07](./pov/POV-07-sound-and-ambient.md) | POV-01 · audio | 本轮实施 |
 | **DP-00** | 数据点归一化框架 | [docs/interface/04-datapoint-registry](../interface/04-datapoint-registry.md) Phase 0–1 | interop-2 · M01 | 架构就绪，待排期 |
 | **DP-01** | 核心模块迁移（device/system/led/servo） | 同上 Phase 2–3 | DP-00 | 待排期 |
 | **DP-02** | 全模块迁移 + HTTP/MCP 归一化 | 同上 Phase 4–6 | DP-01 | 待排期 |

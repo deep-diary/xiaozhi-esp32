@@ -1,5 +1,6 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <cmath>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)        \
@@ -267,6 +268,32 @@ void AudioService::AudioInputTask() {
             int samples = 160; // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
+                /* 识音亮灯（POV-07）：统计电平，按需保存采样快照 */
+                const int stride = codec_->input_channels() > 1 ? codec_->input_channels() : 1;
+                const int frames = static_cast<int>(data.size()) / stride;
+                if (frames > 0) {
+                    int64_t sum = 0;
+                    for (int i = 0; i < frames; ++i) {
+                        const int16_t s = data[static_cast<size_t>(i) * stride];
+                        sum += static_cast<int32_t>(s) * s;
+                    }
+                    const float rms = sqrtf(static_cast<float>(sum) / frames);
+                    int level = static_cast<int>(rms * 400.0f / 32768.0f);
+                    if (level > 100) {
+                        level = 100;
+                    }
+                    input_level_.store(level, std::memory_order_relaxed);
+                }
+                {
+                    std::lock_guard<std::mutex> lk(sample_mutex_);
+                    if (sample_tap_ && !sample_ring_.empty()) {
+                        const size_t cap = sample_ring_.size();
+                        for (int i = 0; i < frames; ++i) {
+                            sample_ring_[sample_w_] = data[static_cast<size_t>(i) * stride];
+                            sample_w_ = (sample_w_ + 1) % cap;
+                        }
+                    }
+                }
                 audio_engine_->Feed(std::move(data));
                 continue;
             }
@@ -709,3 +736,37 @@ bool AudioService::InitializeAudioEngine() {
     audio_engine_->EnableDeviceAec(device_aec_enabled_);
     return true;
 }
+
+void AudioService::EnableSampleTap(bool enable) {
+    std::lock_guard<std::mutex> lk(sample_mutex_);
+    if (enable) {
+        if (sample_ring_.empty()) {
+            sample_ring_.assign(2048, 0);
+        }
+        sample_w_ = 0;
+        sample_tap_ = true;
+    } else {
+        sample_tap_ = false;
+        sample_w_ = 0;
+        sample_ring_.clear();
+        sample_ring_.shrink_to_fit();
+    }
+}
+
+bool AudioService::CopyRecentSamples(int16_t* dst, int n) const {
+    if (!dst || n <= 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(sample_mutex_);
+    const size_t cap = sample_ring_.size();
+    if (!sample_tap_ || cap == 0 || static_cast<size_t>(n) > cap) {
+        return false;
+    }
+    size_t idx = (sample_w_ + cap - static_cast<size_t>(n)) % cap;
+    for (int i = 0; i < n; ++i) {
+        dst[i] = sample_ring_[idx];
+        idx = (idx + 1) % cap;
+    }
+    return true;
+}
+

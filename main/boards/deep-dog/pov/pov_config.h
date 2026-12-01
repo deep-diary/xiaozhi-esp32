@@ -8,18 +8,24 @@
  * 需求出处：docs/requirements/pov/POV-01 / POV-02 / POV-03。
  */
 
+/** 模式顺序：教学（1–8）→ 互动/氛围（9–11）→ 娱乐（12–15）；触摸键 1 短按按此循环。 */
 enum class PovMode : uint8_t {
     kOff = 0,
     kDot = 1,
     kSurface = 2,
     kText = 3,
     kClock = 4,
-    kFace = 5,
-    kImage = 6,
-    kBreathe = 7,
-    kMarquee = 8,
-    kSolid = 9,
-    kGame = 10,
+    kWords = 5,     /* 猜单词 */
+    kSpeak = 6,     /* 英文跟读分页显示 */
+    kFace = 7,
+    kImage = 8,
+    kSound = 9,     /* 识音亮灯 */
+    kFlow = 10,     /* 双向流星 */
+    kSparkle = 11,  /* 星光闪烁 */
+    kBreathe = 12,
+    kMarquee = 13,
+    kSolid = 14,
+    kGame = 15,
 };
 
 enum class PovColorMode : uint8_t {
@@ -183,8 +189,71 @@ struct PovRgb {
 #define DEEP_DOG_POV_GAME_DEFAULT_SPEED 2
 #endif
 #ifndef DEEP_DOG_POV_GAME_COLOR_COUNT
-/* 消消乐颜色数：取 kPovColors 前 N 个（默认红/绿/蓝/青/黄/紫，高对比易识别） */
-#define DEEP_DOG_POV_GAME_COLOR_COUNT 6
+/* 消消乐颜色数：取 kPovColors 前 N 个（红/绿/蓝，低龄易分辨） */
+#define DEEP_DOG_POV_GAME_COLOR_COUNT 3
+#endif
+/** 游戏速度表（每格耗时 ms，L1..L5）：默认 L2，比旧版慢 5 倍 */
+#ifndef DEEP_DOG_POV_GAME_SPEED_1_MS
+#define DEEP_DOG_POV_GAME_SPEED_1_MS 6000
+#endif
+#ifndef DEEP_DOG_POV_GAME_SPEED_2_MS
+#define DEEP_DOG_POV_GAME_SPEED_2_MS 2250
+#endif
+#ifndef DEEP_DOG_POV_GAME_SPEED_3_MS
+#define DEEP_DOG_POV_GAME_SPEED_3_MS 1200
+#endif
+#ifndef DEEP_DOG_POV_GAME_SPEED_4_MS
+#define DEEP_DOG_POV_GAME_SPEED_4_MS 800
+#endif
+#ifndef DEEP_DOG_POV_GAME_SPEED_5_MS
+#define DEEP_DOG_POV_GAME_SPEED_5_MS 600
+#endif
+
+/* ---- 猜单词 / 英文跟读（POV-06）---- */
+#ifndef DEEP_DOG_POV_WORD_FLASH_OK_MS
+#define DEEP_DOG_POV_WORD_FLASH_OK_MS 1200
+#endif
+#ifndef DEEP_DOG_POV_WORD_FLASH_ERR_MS
+#define DEEP_DOG_POV_WORD_FLASH_ERR_MS 400
+#endif
+#ifndef DEEP_DOG_POV_WORD_FLASH_REVEAL_MS
+#define DEEP_DOG_POV_WORD_FLASH_REVEAL_MS 2000
+#endif
+#ifndef DEEP_DOG_POV_SPEAK_PAGE_MS
+#define DEEP_DOG_POV_SPEAK_PAGE_MS 1200
+#endif
+#ifndef DEEP_DOG_POV_JUDGE_MS
+#define DEEP_DOG_POV_JUDGE_MS 1500
+#endif
+
+/* ---- 识音亮灯（POV-07）---- */
+#ifndef DEEP_DOG_POV_SOUND_PITCH_MIN_HZ
+#define DEEP_DOG_POV_SOUND_PITCH_MIN_HZ 80
+#endif
+#ifndef DEEP_DOG_POV_SOUND_PITCH_MAX_HZ
+#define DEEP_DOG_POV_SOUND_PITCH_MAX_HZ 1000
+#endif
+/** 自相关归一化峰值阈值（×100）：低于视为无声 */
+#ifndef DEEP_DOG_POV_SOUND_PITCH_MIN_CONF
+#define DEEP_DOG_POV_SOUND_PITCH_MIN_CONF 30
+#endif
+/** 灯数平滑系数（×100）：上升快、回落慢 */
+#ifndef DEEP_DOG_POV_SOUND_ATTACK
+#define DEEP_DOG_POV_SOUND_ATTACK 50
+#endif
+#ifndef DEEP_DOG_POV_SOUND_DECAY
+#define DEEP_DOG_POV_SOUND_DECAY 12
+#endif
+
+/* ---- 氛围灯效（POV-07）---- */
+#ifndef DEEP_DOG_POV_FLOW_PERIOD_MS
+#define DEEP_DOG_POV_FLOW_PERIOD_MS 2200
+#endif
+#ifndef DEEP_DOG_POV_FLOW_TRAIL
+#define DEEP_DOG_POV_FLOW_TRAIL 10
+#endif
+#ifndef DEEP_DOG_POV_SPARKLE_COUNT
+#define DEEP_DOG_POV_SPARKLE_COUNT 16
 #endif
 
 /* ---- 任务 ---- */

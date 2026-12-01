@@ -14,8 +14,10 @@
 #include "pov/pov_config.h"
 #include "pov/pov_game.h"
 #include "pov/pov_icons.h"
+#include "pov/pov_word_game.h"
 
 class DeepDogImuSwitch;
+class AudioService;
 
 /**
  * POV 引擎：精确列扫描任务 + 模式状态机 + 亮度/颜色。
@@ -69,6 +71,22 @@ public:
     std::string GameShoot(const std::string& color);
     bool GameSetSpeed(int level);
 
+    /* 教学模式（POV-06） */
+    std::string ShowWords(const std::string& text, int page_ms);
+    bool ShowJudge(bool ok);
+    std::string WordStart();
+    std::string WordAnswer(bool correct);
+    std::string WordNext();
+    std::string WordStatusJson() const;
+    bool WordStop();
+
+    /* 识音亮灯（POV-07） */
+    void SetAudioService(AudioService* svc);
+    bool SetSound(int source, int gain);
+
+    /* 模式：下一个（MCP next_mode） */
+    std::string NextModeJson();
+
     /* 状态 */
     std::string StatusJson() const;
     std::string GameStatusJson() const;
@@ -89,6 +107,12 @@ private:
     void SampleSwingLocked();
     /** 挥动触发：换向/起始挥动时返回 start_new=true */
     bool PollTriggerLocked(int64_t now_us, bool* start_new);
+    /** 识音亮灯：更新音量/音高到点亮灯数（每 ≥20ms 调一次） */
+    void UpdateSoundLocked(uint32_t now_ms);
+    /** 跟读分页：按页切换并重建帧 */
+    void AdvanceSpeakPageLocked(uint32_t now_ms);
+    /** 猜单词：重建显示帧并把 word_ 同步到引擎 */
+    void SyncWordDisplayLocked();
 
     static const char* ModeNameOf(PovMode mode);
     static bool ParseMode(const std::string& name, PovMode* out);
@@ -167,6 +191,30 @@ private:
 
     PovGame game_;
     std::function<void(const std::string&)> announce_;
+
+    /* 猜单词（POV-06） */
+    PovWordGame word_game_;
+    uint32_t word_flash_until_ms_ = 0;
+    int word_flash_kind_ = 0;   /* 0无 1答对 2答错 3揭示 */
+
+    /* 英文跟读 / 判分（POV-06） */
+    std::vector<std::string> speak_pages_;
+    int speak_page_index_ = 0;
+    uint32_t speak_page_start_ms_ = 0;
+    int speak_page_ms_ = DEEP_DOG_POV_SPEAK_PAGE_MS;
+    PovMode judge_prev_mode_ = PovMode::kDot;
+    uint32_t judge_until_ms_ = 0;
+
+    /* 识音亮灯（POV-07） */
+    std::atomic<AudioService*> audio_service_{nullptr};
+    int sound_source_ = 0;      /* 0=音量 1=音高 */
+    int sound_gain_ = 100;      /* 50..300 */
+    float sound_lit_ = 0.0f;    /* 平滑后的点亮灯数 */
+    int sound_level_ = 0;       /* 0..100 */
+    int sound_pitch_hz_ = 0;    /* 0=无声 */
+    int64_t sound_last_us_ = 0;
+    int pitch_conf_hits_ = 0;
+    int16_t pitch_buf_[1024] = {};
 
     std::vector<StripColor> out_vec_;
     std::vector<StripColor> out2_vec_;

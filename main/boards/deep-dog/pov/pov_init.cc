@@ -41,6 +41,8 @@ void DeepDogPovInit(void) {
             Application::GetInstance().WakeWordInvoke(text);
         });
     });
+    /* 识音亮灯：拿到 AudioService 的麦克风电平/采样（POV-07） */
+    g_engine->SetAudioService(&Application::GetInstance().GetAudioService());
 
     g_engine->Start();
     g_engine->SetMode("dot");

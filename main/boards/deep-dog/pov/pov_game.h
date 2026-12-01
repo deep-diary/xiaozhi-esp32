@@ -37,6 +37,8 @@ public:
     int Cleared() const { return cleared_; }
     int Spawned() const { return spawned_; }
     int Speed() const { return speed_; }
+    /** 当前档位的每格耗时（ms），供状态 JSON 与测试断言 */
+    int StepMsValue() const { return StepMs(); }
     void SetSpeed(int level);
 
     ShotResult Shoot(int color_index, uint32_t now_ms);

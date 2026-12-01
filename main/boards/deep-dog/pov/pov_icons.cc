@@ -4,6 +4,7 @@
 
 #include "pov/pov_icons.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <strings.h>
@@ -44,6 +45,17 @@ inline void ForEach(int rows, int cols, Fn fn) {
             fn(x, y, u, v);
         }
     }
+}
+
+inline float DistToSeg(float px, float py, float ax, float ay, float bx, float by) {
+    const float dx = bx - ax;
+    const float dy = by - ay;
+    const float len2 = dx * dx + dy * dy;
+    float t = len2 > 1e-6f ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    const float cx = ax + t * dx;
+    const float cy = ay + t * dy;
+    return sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
 }
 
 inline bool NameIs(const char* name, const char* en, const char* zh, const char* alias = nullptr) {
@@ -260,6 +272,28 @@ void RenderTrophy(uint8_t* f, int rows, int cols, Palette* pal) {
     });
 }
 
+void RenderCheck(uint8_t* f, int rows, int cols, Palette* pal) {
+    const uint8_t green = Add(pal, {0, 220, 90});
+    ForEach(rows, cols, [&](int x, int y, float u, float v) {
+        const float d = std::min(DistToSeg(u, v, 0.20f, 0.52f, 0.42f, 0.74f),
+                                 DistToSeg(u, v, 0.42f, 0.74f, 0.82f, 0.26f));
+        if (d < 0.085f) {
+            Put(f, rows, cols, x, y, green);
+        }
+    });
+}
+
+void RenderCross(uint8_t* f, int rows, int cols, Palette* pal) {
+    const uint8_t red = Add(pal, {255, 60, 60});
+    ForEach(rows, cols, [&](int x, int y, float u, float v) {
+        const float d = std::min(DistToSeg(u, v, 0.26f, 0.26f, 0.74f, 0.74f),
+                                 DistToSeg(u, v, 0.74f, 0.26f, 0.26f, 0.74f));
+        if (d < 0.085f) {
+            Put(f, rows, cols, x, y, red);
+        }
+    });
+}
+
 }  // namespace
 
 bool Known(const char* name) {
@@ -270,7 +304,9 @@ bool Known(const char* name) {
            NameIs(name, "star", "星", "星星") || NameIs(name, "sun", "太阳") ||
            NameIs(name, "rainbow", "彩虹") || NameIs(name, "fish", "鱼", "小鱼") ||
            NameIs(name, "smiley", "笑脸", "笑") || NameIs(name, "dog_paw", "爪印", "狗爪") ||
-           NameIs(name, "paw", "爪印") || NameIs(name, "trophy", "奖杯");
+           NameIs(name, "paw", "爪印") || NameIs(name, "trophy", "奖杯") ||
+           NameIs(name, "check", "对勾", "对") || NameIs(name, "ok", "对", "✓") ||
+           NameIs(name, "cross", "叉号", "叉") || NameIs(name, "x", "叉", "✗");
 }
 
 bool Render(const char* name, uint8_t* frame, int rows, int cols, Palette* pal) {
@@ -299,6 +335,10 @@ bool Render(const char* name, uint8_t* frame, int rows, int cols, Palette* pal) 
         RenderPaw(frame, rows, cols, pal);
     } else if (NameIs(name, "trophy", "奖杯")) {
         RenderTrophy(frame, rows, cols, pal);
+    } else if (NameIs(name, "check", "对勾", "对") || NameIs(name, "ok", "对", "✓")) {
+        RenderCheck(frame, rows, cols, pal);
+    } else if (NameIs(name, "cross", "叉号", "叉") || NameIs(name, "x", "叉", "✗")) {
+        RenderCross(frame, rows, cols, pal);
     } else {
         return false;
     }

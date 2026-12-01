@@ -18,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "audio_service.h"
 #include "net/deep_dog_sntp.h"
 #include "pov/pov_bitmap.h"
 #include "pov/pov_colors.h"
@@ -48,6 +49,7 @@ void AddGameToJson(cJSON* root, const PovGame& g) {
     cJSON_AddNumberToObject(o, "total", g.Total());
     cJSON_AddNumberToObject(o, "spawned", g.Spawned());
     cJSON_AddNumberToObject(o, "speed", g.Speed());
+    cJSON_AddNumberToObject(o, "step_ms", g.StepMsValue());
     cJSON_AddNumberToObject(o, "nearest_row", g.NearestPos());
     const int nc = g.NearestColor();
     cJSON_AddStringToObject(o, "nearest",
@@ -70,6 +72,18 @@ void AddGameToJson(cJSON* root, const PovGame& g) {
         cJSON_AddItemToObject(o, "shot", shot);
     }
     cJSON_AddItemToObject(root, "game", o);
+}
+
+void AddWordToJson(cJSON* root, const PovWordGame& w, bool with_meaning) {
+    cJSON_AddBoolToObject(root, "active", w.Active());
+    cJSON_AddNumberToObject(root, "round", w.Round());
+    cJSON_AddNumberToObject(root, "score", w.Score());
+    cJSON_AddNumberToObject(root, "streak", w.Streak());
+    cJSON_AddBoolToObject(root, "revealed", w.Revealed());
+    cJSON_AddStringToObject(root, "word", w.Active() ? w.Word() : "");
+    if (with_meaning) {
+        cJSON_AddStringToObject(root, "meaning", w.Active() ? w.Meaning() : "");
+    }
 }
 
 std::string DumpJson(cJSON* root) {
@@ -348,6 +362,7 @@ void PovEngine::TaskLoop() {
                 }
             }
             now_ms_ = live_ms;
+            UpdateSoundLocked(live_ms);
 
             auto render_legacy = [&]() {
                 if (col == 0) {
@@ -487,10 +502,20 @@ const char* PovEngine::ModeNameOf(PovMode mode) {
             return "text";
         case PovMode::kClock:
             return "clock";
+        case PovMode::kWords:
+            return "words";
+        case PovMode::kSpeak:
+            return "speak";
         case PovMode::kFace:
             return "face";
         case PovMode::kImage:
             return "image";
+        case PovMode::kSound:
+            return "sound";
+        case PovMode::kFlow:
+            return "flow";
+        case PovMode::kSparkle:
+            return "sparkle";
         case PovMode::kBreathe:
             return "breathe";
         case PovMode::kMarquee:
@@ -522,10 +547,20 @@ bool PovEngine::ParseMode(const std::string& name, PovMode* out) {
         *out = PovMode::kText;
     } else if (name == "clock") {
         *out = PovMode::kClock;
+    } else if (name == "words" || name == "word") {
+        *out = PovMode::kWords;
+    } else if (name == "speak" || name == "read" || name == "reading") {
+        *out = PovMode::kSpeak;
     } else if (name == "face" || name == "emoji") {
         *out = PovMode::kFace;
     } else if (name == "image" || name == "icon" || name == "picture") {
         *out = PovMode::kImage;
+    } else if (name == "sound" || name == "vu" || name == "mic") {
+        *out = PovMode::kSound;
+    } else if (name == "flow" || name == "comet") {
+        *out = PovMode::kFlow;
+    } else if (name == "sparkle" || name == "twinkle") {
+        *out = PovMode::kSparkle;
     } else if (name == "breathe" || name == "breath") {
         *out = PovMode::kBreathe;
     } else if (name == "marquee" || name == "scroll") {
@@ -543,6 +578,8 @@ bool PovEngine::ParseMode(const std::string& name, PovMode* out) {
 bool PovEngine::NeedsTrigger(PovMode mode) {
     switch (mode) {
         case PovMode::kText:
+        case PovMode::kWords:
+        case PovMode::kSpeak:
         case PovMode::kClock:
         case PovMode::kFace:
         case PovMode::kImage:
@@ -554,6 +591,7 @@ bool PovEngine::NeedsTrigger(PovMode mode) {
 }
 
 void PovEngine::SetModeLocked(PovMode mode) {
+    const PovMode prev = mode_;
     mode_ = mode;
     win_anim_ = false;
     lose_anim_ = false;
@@ -564,7 +602,16 @@ void PovEngine::SetModeLocked(PovMode mode) {
     trigger_dir_ = 0;
     strip_blanked_ = false;
     trigger_interval_us_ = 0;
+    judge_until_ms_ = 0;
     last_content_ms_ = NowMs();
+    /* 识音采样缓冲只在音高模式按需开启 */
+    if (AudioService* audio = audio_service_.load()) {
+        if (prev == PovMode::kSound && mode != PovMode::kSound) {
+            audio->EnableSampleTap(false);
+        } else if (mode == PovMode::kSound && sound_source_ == 1) {
+            audio->EnableSampleTap(true);
+        }
+    }
     switch (mode) {
         case PovMode::kText:
             text_cycle_ = true;
@@ -573,6 +620,22 @@ void PovEngine::SetModeLocked(PovMode mode) {
             break;
         case PovMode::kClock:
             last_clock_sec_ = -1;
+            RebuildFrameLocked();
+            break;
+        case PovMode::kWords:
+            if (!word_game_.Active()) {
+                word_game_.Start(NowMs());
+            }
+            word_flash_until_ms_ = 0;
+            word_flash_kind_ = 0;
+            SyncWordDisplayLocked();
+            break;
+        case PovMode::kSpeak:
+            if (speak_pages_.empty()) {
+                speak_pages_.push_back("READY");
+            }
+            speak_page_index_ = 0;
+            speak_page_start_ms_ = NowMs();
             RebuildFrameLocked();
             break;
         case PovMode::kFace:
@@ -1085,6 +1148,21 @@ void PovEngine::RebuildFrameLocked() {
             }
             break;
         }
+        case PovMode::kWords: {
+            /* 猜单词：只显示英文（中文由 AI 语音讲解） */
+            pov_font::RenderText(word_game_.Word(), frame_, rows_, cols_, row_offset_, 1);
+            break;
+        }
+        case PovMode::kSpeak: {
+            /* 英文跟读：显示当前页 */
+            if (speak_pages_.empty()) {
+                pov_font::RenderText("READY", frame_, rows_, cols_, row_offset_, 1);
+            } else {
+                const int idx = speak_page_index_ % static_cast<int>(speak_pages_.size());
+                pov_font::RenderText(speak_pages_[idx].c_str(), frame_, rows_, cols_, row_offset_, 1);
+            }
+            break;
+        }
         case PovMode::kFace: {
             const int face_size = std::min(DEEP_DOG_POV_FACE_SIZE, std::min(rows_, cols_));
             const int fx = (cols_ - face_size) / 2;
@@ -1110,6 +1188,12 @@ void PovEngine::RebuildFrameLocked() {
 
 void PovEngine::UpdateContentLocked(uint32_t now_ms, std::string* announce) {
     now_ms_ = now_ms;
+    /* 判分图标到期：恢复原模式 */
+    if (judge_until_ms_ > 0 && static_cast<int32_t>(now_ms - judge_until_ms_) >= 0) {
+        judge_until_ms_ = 0;
+        mode_ = judge_prev_mode_;
+        RebuildFrameLocked();
+    }
     if (win_anim_) {
         if (static_cast<int32_t>(now_ms - win_start_ms_) >= DEEP_DOG_POV_WIN_ANIM_MS) {
             win_anim_ = false;
@@ -1155,6 +1239,13 @@ void PovEngine::UpdateContentLocked(uint32_t now_ms, std::string* announce) {
             face_index_ = (face_index_ + 1) % static_cast<int>(pov_icons::Face::kCount);
             RebuildFrameLocked();
         }
+    } else if (mode_ == PovMode::kWords) {
+        /* 对/错灯效到期后熄灭 */
+        if (word_flash_kind_ != 0 && static_cast<int32_t>(now_ms - word_flash_until_ms_) >= 0) {
+            word_flash_kind_ = 0;
+        }
+    } else if (mode_ == PovMode::kSpeak) {
+        AdvanceSpeakPageLocked(now_ms);
     }
 }
 
@@ -1173,6 +1264,7 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
     const bool rainbow_swept =
         rainbow && (mode_ == PovMode::kDot || mode_ == PovMode::kSurface ||
                     mode_ == PovMode::kText || mode_ == PovMode::kClock ||
+                    mode_ == PovMode::kWords || mode_ == PovMode::kSpeak ||
                     mode_ == PovMode::kImage);
     const bool rainbow_static =
         rainbow && (mode_ == PovMode::kSolid || mode_ == PovMode::kBreathe ||
@@ -1203,7 +1295,9 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                 }
                 break;
             case PovMode::kText:
-            case PovMode::kClock: {
+            case PovMode::kClock:
+            case PovMode::kWords:
+            case PovMode::kSpeak: {
                 if (frame_[iy * kStride + col] != 0) {
                     px = px_base;
                     /* 时钟冒号用互补色区分，一眼看清（冒号列区间在重建帧时算好） */
@@ -1214,6 +1308,14 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                                 px = ContrastColor(px_base);
                                 break;
                             }
+                        }
+                    }
+                    /* 猜单词对/错反馈：整幅字用绿/红闪烁覆盖 */
+                    if (mode_ == PovMode::kWords && word_flash_kind_ != 0) {
+                        const uint32_t period = (word_flash_kind_ == 1) ? 150u
+                                                : (word_flash_kind_ == 2) ? 100u : 300u;
+                        if (((now / period) & 1u) != 0) {
+                            px = (word_flash_kind_ == 1) ? PovRgb{0, 255, 0} : PovRgb{255, 0, 0};
                         }
                     }
                 }
@@ -1234,6 +1336,61 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                 const uint8_t idx = frame_[iy * kStride + col];
                 if (idx != 0 && idx < pal_.n) {
                     px = pal_.c[idx];
+                }
+                break;
+            }
+            case PovMode::kSound: {
+                /* 识音亮灯：点亮灯数 = 平滑后的 sound_lit_ */
+                const int lit = static_cast<int>(sound_lit_ + 0.5f);
+                if (iy < lit) {
+                    px = rainbow ? PovHsvToRgb(360.0f * static_cast<float>(iy) /
+                                                   static_cast<float>(std::max(1, rows_)),
+                                               1.0f, 1.0f)
+                                 : color_;
+                }
+                break;
+            }
+            case PovMode::kFlow: {
+                /* 双向流星：两颗彗星头从两端对称滑向中间，尾迹渐隐 */
+                const float period = static_cast<float>(DEEP_DOG_POV_FLOW_PERIOD_MS);
+                const float t = static_cast<float>(now % static_cast<uint32_t>(period)) / period;
+                const float tri = (t < 0.5f) ? (t * 2.0f) : (2.0f - t * 2.0f);
+                const float half = static_cast<float>(rows_ - 1) * 0.5f;
+                const float head_d = half * (1.0f - tri);   /* 距中心的头部半径 */
+                const float d = fabsf(static_cast<float>(iy) - half);
+                const float trail = static_cast<float>(DEEP_DOG_POV_FLOW_TRAIL);
+                if (d <= head_d && (head_d - d) < trail) {
+                    const float f = 1.0f - (head_d - d) / trail;
+                    PovRgb c = rainbow
+                                   ? PovHsvToRgb(static_cast<float>((now / 12) % 360) +
+                                                     (head_d - d) * 4.0f,
+                                                 1.0f, 1.0f)
+                                   : color_;
+                    px = {static_cast<uint8_t>(c.r * f + 0.5f),
+                          static_cast<uint8_t>(c.g * f + 0.5f),
+                          static_cast<uint8_t>(c.b * f + 0.5f)};
+                }
+                break;
+            }
+            case PovMode::kSparkle: {
+                /* 星光闪烁：固定星点按各自相位 sin^3 脉冲 */
+                for (int k = 0; k < DEEP_DOG_POV_SPARKLE_COUNT; ++k) {
+                    const int pos = (k * 37 + 11) % std::max(1, rows_);
+                    if (pos != iy) {
+                        continue;
+                    }
+                    const uint32_t per = 700u + static_cast<uint32_t>(k) * 90u;
+                    const uint32_t phase0 = (static_cast<uint32_t>(k) * 331u) % per;
+                    const float ph = static_cast<float>((now + phase0) % per) / static_cast<float>(per);
+                    const float s = sinf(ph * 3.14159265f);
+                    const float f = s * s * s;
+                    PovRgb c = rainbow
+                                   ? PovHsvToRgb(static_cast<float>((k * 47) % 360), 1.0f, 1.0f)
+                                   : color_;
+                    px = {static_cast<uint8_t>(c.r * f + 0.5f),
+                          static_cast<uint8_t>(c.g * f + 0.5f),
+                          static_cast<uint8_t>(c.b * f + 0.5f)};
+                    break;
                 }
                 break;
             }
@@ -1365,6 +1522,312 @@ std::string PovEngine::GameShoot(const std::string& color) {
     return json.empty() ? "{\"result\":\"error\"}" : json;
 }
 
+/* ---------------- 教学模式（POV-06） ---------------- */
+
+void PovEngine::SyncWordDisplayLocked() {
+    RebuildFrameLocked();
+}
+
+std::string PovEngine::WordStart() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    word_game_.Start(NowMs());
+    mode_ = PovMode::kWords;
+    win_anim_ = false;
+    lose_anim_ = false;
+    judge_until_ms_ = 0;
+    word_flash_kind_ = 0;
+    SyncWordDisplayLocked();
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    AddWordToJson(root, word_game_, true);
+    return DumpJson(root);
+}
+
+std::string PovEngine::WordAnswer(bool correct) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const PovWordGame::Result r = word_game_.Answer(correct);
+    if (word_game_.Active()) {
+        const uint32_t now = NowMs();
+        mode_ = PovMode::kWords;
+        judge_until_ms_ = 0;
+        if (strcmp(r.result, "next") == 0) {
+            word_flash_kind_ = 1;
+            word_flash_until_ms_ = now + DEEP_DOG_POV_WORD_FLASH_OK_MS;
+        } else if (strcmp(r.result, "reveal") == 0) {
+            word_flash_kind_ = 3;
+            word_flash_until_ms_ = now + DEEP_DOG_POV_WORD_FLASH_REVEAL_MS;
+        } else if (strcmp(r.result, "retry") == 0) {
+            word_flash_kind_ = 2;
+            word_flash_until_ms_ = now + DEEP_DOG_POV_WORD_FLASH_ERR_MS;
+        }
+        SyncWordDisplayLocked();
+    }
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddStringToObject(root, "result", r.result);
+    AddWordToJson(root, word_game_, true);
+    return DumpJson(root);
+}
+
+std::string PovEngine::WordNext() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const PovWordGame::Result r = word_game_.Next();
+    if (word_game_.Active()) {
+        mode_ = PovMode::kWords;
+        word_flash_kind_ = 0;
+        judge_until_ms_ = 0;
+        SyncWordDisplayLocked();
+    }
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddStringToObject(root, "result", r.result);
+    AddWordToJson(root, word_game_, true);
+    return DumpJson(root);
+}
+
+std::string PovEngine::WordStatusJson() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON* o = cJSON_CreateObject();
+    if (!o) {
+        cJSON_Delete(root);
+        return "{}";
+    }
+    AddWordToJson(o, word_game_, word_game_.Revealed());
+    cJSON_AddItemToObject(root, "word", o);
+    return DumpJson(root);
+}
+
+bool PovEngine::WordStop() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    word_game_.Stop();
+    word_flash_kind_ = 0;
+    return true;
+}
+
+std::string PovEngine::ShowWords(const std::string& text, int page_ms) {
+    int max_chars;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        max_chars = std::max(1, std::min(DEEP_DOG_POV_TEXT_MAX_CHARS, cols_ / pov_font::kCellW));
+    }
+    std::vector<std::string> pages;
+    std::string cur;
+    std::string word;
+    auto flush_word = [&]() {
+        if (word.empty()) {
+            return;
+        }
+        if (static_cast<int>(word.size()) > max_chars) {
+            for (size_t i = 0; i < word.size(); i += max_chars) {
+                pages.push_back(word.substr(i, max_chars));
+            }
+        } else if (static_cast<int>(cur.size() + (cur.empty() ? 0 : 1) + word.size()) <=
+                   max_chars) {
+            if (!cur.empty()) {
+                cur.push_back(' ');
+            }
+            cur += word;
+        } else {
+            if (!cur.empty()) {
+                pages.push_back(cur);
+            }
+            cur = word;
+        }
+        word.clear();
+    };
+    for (char c : text) {
+        const unsigned char uc = static_cast<unsigned char>(toupper(static_cast<unsigned char>(c)));
+        if ((uc >= 'A' && uc <= 'Z') || (uc >= '0' && uc <= '9')) {
+            word.push_back(static_cast<char>(uc));
+        } else {
+            flush_word();
+        }
+    }
+    flush_word();
+    if (!cur.empty()) {
+        pages.push_back(cur);
+    }
+    if (pages.empty()) {
+        return "{\"pages\":0,\"page_ms\":0}";
+    }
+
+    std::lock_guard<std::mutex> lk(mutex_);
+    speak_pages_ = pages;
+    speak_page_index_ = 0;
+    speak_page_ms_ = std::max(400, std::min(5000, page_ms));
+    speak_page_start_ms_ = NowMs();
+    mode_ = PovMode::kSpeak;
+    win_anim_ = false;
+    lose_anim_ = false;
+    judge_until_ms_ = 0;
+    RebuildFrameLocked();
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddNumberToObject(root, "pages", static_cast<int>(speak_pages_.size()));
+    cJSON_AddNumberToObject(root, "page_ms", speak_page_ms_);
+    return DumpJson(root);
+}
+
+bool PovEngine::ShowJudge(bool ok) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (judge_until_ms_ == 0) {
+        judge_prev_mode_ = mode_;
+    }
+    mode_ = PovMode::kImage;
+    image_kind_ = ImageKind::kIcon;
+    icon_name_ = ok ? "check" : "cross";
+    win_anim_ = false;
+    lose_anim_ = false;
+    judge_until_ms_ = NowMs() + DEEP_DOG_POV_JUDGE_MS;
+    RebuildFrameLocked();
+    return true;
+}
+
+void PovEngine::AdvanceSpeakPageLocked(uint32_t now_ms) {
+    if (speak_pages_.size() <= 1) {
+        return;
+    }
+    const uint32_t hold = static_cast<uint32_t>(std::max(400, speak_page_ms_));
+    if (static_cast<int32_t>(now_ms - speak_page_start_ms_) >= static_cast<int32_t>(hold)) {
+        speak_page_start_ms_ = now_ms;
+        speak_page_index_ = (speak_page_index_ + 1) % static_cast<int>(speak_pages_.size());
+        RebuildFrameLocked();
+    }
+}
+
+/* ---------------- 识音亮灯（POV-07） ---------------- */
+
+void PovEngine::SetAudioService(AudioService* svc) {
+    audio_service_.store(svc);
+}
+
+bool PovEngine::SetSound(int source, int gain) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (source >= 0) {
+        sound_source_ = source ? 1 : 0;
+    }
+    if (gain > 0) {
+        sound_gain_ = std::max(50, std::min(300, gain));
+    }
+    if (AudioService* audio = audio_service_.load()) {
+        audio->EnableSampleTap(mode_ == PovMode::kSound && sound_source_ == 1);
+    }
+    return true;
+}
+
+void PovEngine::UpdateSoundLocked(uint32_t now_ms) {
+    (void)now_ms;
+    if (mode_ != PovMode::kSound) {
+        return;
+    }
+    AudioService* audio = audio_service_.load();
+    if (!audio) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t period_us = (sound_source_ == 1) ? 80000 : 20000;
+    if (sound_last_us_ != 0 && now_us - sound_last_us_ < period_us) {
+        return;
+    }
+    sound_last_us_ = now_us;
+
+    float target = 0.0f;
+    if (sound_source_ == 0) {
+        sound_level_ = audio->GetInputLevel();
+        target = static_cast<float>(sound_level_) * static_cast<float>(rows_) *
+                 static_cast<float>(sound_gain_) / 100.0f / 60.0f;
+    } else {
+        constexpr int kN = 1024;
+        target = 0.0f;
+        sound_pitch_hz_ = 0;
+        if (audio->CopyRecentSamples(pitch_buf_, kN)) {
+            float mean = 0.0f;
+            for (int i = 0; i < kN; ++i) {
+                mean += static_cast<float>(pitch_buf_[i]);
+            }
+            mean /= static_cast<float>(kN);
+            float energy = 0.0f;
+            for (int i = 0; i < kN; ++i) {
+                const float v = static_cast<float>(pitch_buf_[i]) - mean;
+                energy += v * v;
+            }
+            if (energy > 1.0e6f) {
+                const int min_lag = std::max(1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MAX_HZ);
+                const int max_lag = std::min(kN - 1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MIN_HZ);
+                float best = 0.0f;
+                int best_lag = 0;
+                for (int lag = min_lag; lag <= max_lag; ++lag) {
+                    float acc = 0.0f;
+                    for (int i = 0; i < kN - lag; ++i) {
+                        acc += (static_cast<float>(pitch_buf_[i]) - mean) *
+                               (static_cast<float>(pitch_buf_[i + lag]) - mean);
+                    }
+                    const float norm = acc / energy;
+                    if (norm > best) {
+                        best = norm;
+                        best_lag = lag;
+                    }
+                }
+                if (best >= static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MIN_CONF) / 100.0f &&
+                    best_lag > 0) {
+                    sound_pitch_hz_ = 16000 / best_lag;
+                    ++pitch_conf_hits_;
+                } else {
+                    pitch_conf_hits_ = 0;
+                }
+            } else {
+                pitch_conf_hits_ = 0;
+            }
+        } else {
+            pitch_conf_hits_ = 0;
+        }
+        if (pitch_conf_hits_ >= 2 && sound_pitch_hz_ > 0) {
+            const float lo = logf(static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MIN_HZ));
+            const float hi = logf(static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MAX_HZ));
+            float norm = (logf(static_cast<float>(sound_pitch_hz_)) - lo) / (hi - lo);
+            norm = std::max(0.0f, std::min(1.0f, norm));
+            target = norm * static_cast<float>(rows_);
+        }
+    }
+    if (target > static_cast<float>(rows_)) {
+        target = static_cast<float>(rows_);
+    }
+    const float k = (target > sound_lit_) ? static_cast<float>(DEEP_DOG_POV_SOUND_ATTACK) / 100.0f
+                                          : static_cast<float>(DEEP_DOG_POV_SOUND_DECAY) / 100.0f;
+    sound_lit_ += (target - sound_lit_) * k;
+    if (sound_lit_ < 0.05f) {
+        sound_lit_ = 0.0f;
+    }
+}
+
+std::string PovEngine::NextModeJson() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    int next = static_cast<int>(mode_) + 1;
+    if (next > static_cast<int>(PovMode::kGame)) {
+        next = 0;
+    }
+    SetModeLocked(static_cast<PovMode>(next));
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddStringToObject(root, "mode", ModeNameOf(mode_));
+    cJSON_AddNumberToObject(root, "index", static_cast<int>(mode_));
+    return DumpJson(root);
+}
+
 std::string PovEngine::StatusJson() const {
     std::lock_guard<std::mutex> lk(mutex_);
     cJSON* root = cJSON_CreateObject();
@@ -1406,6 +1869,11 @@ std::string PovEngine::StatusJson() const {
                                                                        : static_cast<int64_t>(interval_ms_) * 1000) /
                                              1000));
     cJSON_AddNumberToObject(root, "half_period_ms", static_cast<int>(half_period_us_ / 1000));
+    cJSON_AddNumberToObject(root, "sound_source", sound_source_);
+    cJSON_AddNumberToObject(root, "sound_level", sound_level_);
+    cJSON_AddNumberToObject(root, "sound_pitch_hz", sound_pitch_hz_);
+    cJSON_AddNumberToObject(root, "sound_lit", static_cast<int>(sound_lit_ + 0.5f));
+    cJSON_AddNumberToObject(root, "sound_gain", sound_gain_);
     AddGameToJson(root, game_);
     return DumpJson(root);
 }

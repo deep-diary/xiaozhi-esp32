@@ -3,9 +3,11 @@
 
 #include <memory>
 #include <deque>
+#include <atomic>
 #include <condition_variable>
 #include <chrono>
 #include <mutex>
+#include <vector>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -133,6 +135,11 @@ public:
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
 
+    /* 摇摇棒识音亮灯（POV-07）：麦克风电平与采样快照 */
+    int GetInputLevel() const { return input_level_.load(std::memory_order_relaxed); }
+    void EnableSampleTap(bool enable);
+    bool CopyRecentSamples(int16_t* dst, int n) const;
+
 private:
     AudioCodec* codec_ = nullptr;
     AudioServiceCallbacks callbacks_;
@@ -185,6 +192,13 @@ private:
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;
     std::chrono::steady_clock::time_point last_output_time_;
+
+    /* 识音亮灯（POV-07）：电平始终统计；采样环仅 EnableSampleTap(true) 时分配 */
+    std::atomic<int> input_level_{0};
+    mutable std::mutex sample_mutex_;
+    std::vector<int16_t> sample_ring_;
+    size_t sample_w_ = 0;
+    bool sample_tap_ = false;
 
     void AudioInputTask();
     void AudioOutputTask();

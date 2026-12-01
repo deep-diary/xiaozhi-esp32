@@ -211,18 +211,24 @@
 
 | TC-ID | F-ID | 用例 | 预期 | 方式 | 脚本 |
 |-------|------|------|------|------|------|
-| TC1450 | F1450 | POV 工具注册 | `tools/list` 含 14 个 `self.pov.*` | 自动(WS-MCP) | tc_pov.py::tc_pov_tools |
+| TC1450 | F1450 | POV 工具注册 | `tools/list` 含 23 个 `self.pov.*` | 自动(WS-MCP) | tc_pov.py::tc_pov_tools |
 | TC1451 | F1451 | 时序/样式配置 | `set_timing/set_style` 后 `get_status` 回读一致 | 自动(WS-MCP) | tc_pov.py::tc_pov_timing |
-| TC1452 | F1452 | 模式切换 | 10 个模式 `set_mode` 均返回 true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_modes |
+| TC1452 | F1452 | 模式切换 | 16 个模式 `set_mode` 均返回 true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_modes |
 | TC1454 | F1454 | 文字显示 | `show_text("ABC")` 返回 true | 自动(WS-MCP) | tc_pov.py::tc_pov_text |
 | TC1457 | F1457 | 图标显示 | `show_icon("flower")` 返回 true；未知名 false | 自动(WS-MCP) | tc_pov.py::tc_pov_icon |
 | TC1458 | F1458 | 位图校验 | 合法 1024 hex true；长度错误返回 `E_BITMAP_LEN` | 自动(WS-MCP) | tc_pov.py::tc_pov_bitmap |
 | TC1472 | F1472 | 摆动方向配置 | `set_swing(axis=0,invert=0,enable=1)` 返回 true；`get_status` 含 `gyro_*`/`swing_*` | 自动(WS-MCP) | tc_pov.py::tc_pov_swing |
 | TC1473 | F1473 | 挥动触发同步 | `set_trigger(enable=1,axis=0,min_dps=35)` 返回 true；`get_status` 含 `trigger_*` | 自动(WS-MCP) | tc_pov.py::tc_pov_trigger |
-| TC1462 | F1462 | 消消乐开局/战况 | `game_start` 后 `game_status.active=true` | 自动(WS-MCP) | tc_pov.py::tc_pov_game_start |
-| TC1463 | F1463 | 发射与颜色校验 | 合法颜色返回 `fire/busy`；非法颜色 `error`；随后 `last_result∈{clear,stack,miss}` | 自动(WS-MCP) | tc_pov.py::tc_pov_game_shoot |
-| TC1464 | F1464 | 速度档 | `game_set_speed(5)` 后回读 5 | 自动(WS-MCP) | tc_pov.py::tc_pov_game_speed |
-| TC1474 | F1474 | 发射体命中断言 | 开局→连续发射，`shot.active` 先 true 后 false，`last_result` 更新 | 自动(WS-MCP) | tc_pov.py::tc_pov_projectile |
+| TC1462 | F1462/F1476 | 消消乐开局/配色 | `game_start` 后 `active=true`；`colors` 长度为 3（红/绿/蓝） | 自动(WS-MCP) | tc_pov.py::tc_pov_game_start |
+| TC1463 | F1463/F1476 | 发射与颜色校验 | 红/绿/蓝返回 `fire/busy`；`青/黄/紫/橙` 返回 `E_COLOR`；`last_result∈{clear,stack,miss}` | 自动(WS-MCP) | tc_pov.py::tc_pov_game_shoot |
+| TC1464 | F1464/F1477 | 速度档 | `game_set_speed` 1–5 对应 `step_ms` 6000/2250/1200/800/600 | 自动(WS-MCP) | tc_pov.py::tc_pov_game_speed |
+| TC1474 | F1474 | 发射体命中断言 | 开局→发射，`shot.active` 先 true 后 false，`last_result` 更新 | 自动(WS-MCP) | tc_pov.py::tc_pov_projectile |
+| TC1475 | F1478 | 猜单词状态机 | `word_start` → 连错 3 次得 `reveal` → `word_next` 换词；`word_status` 未 reveal 不含 meaning | 自动(WS-MCP) | tc_pov.py::tc_pov_word_game |
+| TC1476 | F1479 | 英文跟读分页 | `show_words("HELLO WORLD")` 返回 `pages>=2`；`get_status.mode=="speak"` | 自动(WS-MCP) | tc_pov.py::tc_pov_speak |
+| TC1477 | F1480 | 判分反馈 | `show_icon("check"/"cross")` true；`show_judge(true/false)` true | 自动(WS-MCP) | tc_pov.py::tc_pov_judge |
+| TC1478 | F1481 | 识音亮灯配置 | `set_sound(0/1)` true；`get_status` 含 `sound_*`；静音时 `sound_lit==0` | 自动(WS-MCP) | tc_pov.py::tc_pov_sound |
+| TC1479 | F1475 | 下一模式 | 连续 `next_mode` 16 次回到起点，模式名合法 | 自动(WS-MCP) | tc_pov.py::tc_pov_next_mode |
+| TC1480 | F1482/F1483 | 氛围灯模式 | `set_mode(flow/sparkle)` true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_ambient |
 
 ---
 

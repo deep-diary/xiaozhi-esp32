@@ -605,7 +605,7 @@
 | F1463 | 模式10 消消乐：发射体飞行/同色消除/异色叠加（异步） | pov-game-shoot | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
 | F1464 | 模式10 消消乐：5 档速度 | pov-game-speed | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
 | F1465 | 模式10 通关事件 `pov_game:win` | pov-game-win | POV-01 | pov/POV-03-control-mcp.md | 串口 | 已实现 |
-| F1466 | MCP `self.pov.*` 13 工具 | pov-mcp | POV-01 | pov/POV-03-control-mcp.md | WS-MCP | 已实现 |
+| F1466 | MCP `self.pov.*` 23 工具 | pov-mcp | POV-01 | pov/POV-03-control-mcp.md | WS-MCP | 已实现 |
 | F1467 | 触摸三键（模式/颜色/间隔/亮度/翻转/游戏） | pov-touch | POV-01 | pov/POV-03-control-mcp.md | 人工 | 已实现 |
 | F1468 | 亮度上限与颜色/彩虹 | pov-style | POV-01 | pov/POV-01-overview-and-hardware.md | WS-MCP | 已实现 |
 | F1469 | 现场翻转/行偏移/带宽配置 | pov-layout | POV-01 | pov/POV-03-control-mcp.md | WS-MCP | 已实现 |
@@ -614,6 +614,16 @@
 | F1472 | IMU 摆动方向镜像（相位同步/128 列待办） | pov-imu-sync | POV-03 | pov/POV-05-product-roadmap.md | WS-MCP | 部分实现 |
 | F1473 | 挥动触发同步（换向起帧/自适应列间隔/静止熄灭） | pov-trigger-sync | POV-03 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
 | F1474 | 消消乐连续队列 + 异步发射体 | pov-game-projectile | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 已实现 |
+| F1475 | 模式重排（教学→娱乐）+ MCP `next_mode` | pov-mode-order | POV-06 | pov/POV-02-render-modes.md | WS-MCP | 本轮 |
+| F1476 | 消消乐 3 色（红/绿/蓝） | pov-game-colors3 | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 本轮 |
+| F1477 | 消消乐新速度表（6s→0.6s/格） | pov-game-speed-slow | POV-01 | pov/POV-02-render-modes.md | WS-MCP | 本轮 |
+| F1478 | 猜单词状态机 + 30 词库 | pov-word-game | POV-06 | pov/POV-06-teaching-modes.md | WS-MCP | 本轮 |
+| F1479 | 英文跟读分页显示（`show_words`/`speak`） | pov-speak-paging | POV-06 | pov/POV-06-teaching-modes.md | WS-MCP | 本轮 |
+| F1480 | ✓/✗ 判分反馈（`show_judge` + check/cross 图标） | pov-judge | POV-06 | pov/POV-06-teaching-modes.md | WS-MCP | 本轮 |
+| F1481 | 识音亮灯（音量/音高可切换） | pov-sound-vu | POV-07 | pov/POV-07-sound-and-ambient.md | WS-MCP | 本轮 |
+| F1482 | 氛围灯效 双向流星 `flow` | pov-flow | POV-07 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
+| F1483 | 氛围灯效 星光闪烁 `sparkle` | pov-sparkle | POV-07 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
+| F1484 | 默认扬声器音量 100 | audio-volume-100 | POV-01 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
 
 ---
 

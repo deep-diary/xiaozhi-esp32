@@ -81,6 +81,11 @@
 - 亮度：默认等级 **2**、上限 96（适配 Mac USB 供电）；语音/MCP 可调。
 - IMU：默认 auto 轴、25dps 阈值，按角速度符号翻转列顺序（`set_swing` 可改轴/反向）；扫描任务优先级 2（低于 audio_afe 3，避免饿死唤醒词）。
 - 挥动触发同步（默认开）：gyro 换向（≥35dps、80ms 去抖）才从第 0 列画一帧，按上次半周期自适应列间隔；静止时挥动类模式熄灭；`set_trigger` 可现场开关/调轴/调阈值。
+- 模式（教学→娱乐）：`dot/surface/text/clock/words/speak/face/image/sound/flow/sparkle/breathe/marquee/solid/game`，`next_mode` 或触摸键 1 顺次切换。
+- 教学模式（POV-06）：猜单词（30 词库，棒子显示英文、AI 判中文；连错 3 次讲解）、英文跟读分页显示 + ✓/✗ 判分。
+- 识音亮灯（POV-07）：依赖 `AudioService` 的麦克风电平/采样；**仅 idle（唤醒词运行）时有数据**，TTS 播放时灯自然熄灭；音高模式按需分配 4KB 采样缓冲。
+- 消消乐：3 色（红/绿/蓝）；速度档每格 6000/2250/1200/800/600ms（默认 2）。
+- 默认扬声器音量 **100**（板级 ES8311 构造写入 NVS）。
 - 供电：64 珠全白峰值约 **3.84A**，必须独立 5V/≥4A、共地、1000µF、330–470Ω 串阻，建议 74HCT125 电平转换。
 - 代码：[`pov/`](./pov/)；需求：[`docs/requirements/pov/`](./docs/requirements/pov/README.md)。
 

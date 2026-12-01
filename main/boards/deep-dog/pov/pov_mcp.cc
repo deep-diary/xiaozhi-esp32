@@ -27,7 +27,8 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
     mcp_server.AddTool(
         "self.pov.set_mode",
         "切换摇摇棒模式：off/dot(点成线)/surface(线成面)/text(数字字母)/clock(时钟)/"
-        "face(表情)/image(画面)/breathe(呼吸)/marquee(跑马)/solid(全亮)/game(消消乐)。",
+        "words(猜单词)/speak(英文跟读)/face(表情)/image(画面)/sound(识音亮灯)/"
+        "flow(双向流星)/sparkle(星光闪烁)/breathe(呼吸)/marquee(跑马)/solid(全亮)/game(消消乐)。",
         PropertyList({Property("mode", kPropertyTypeString)}),
         [engine](const PropertyList& props) -> ReturnValue {
             const std::string mode = props["mode"].value<std::string>();
@@ -160,7 +161,7 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
 
     mcp_server.AddTool(
         "self.pov.game_shoot",
-        "发射一颗同色彩球（会飞向最近球），color=红/绿/蓝/青/黄/紫（或英文）。立即返回 result=fire/busy。",
+        "发射一颗同色彩球（会飞向最近球），color=红/绿/蓝（或英文）。立即返回 result=fire/busy。",
         PropertyList({Property("color", kPropertyTypeString)}),
         [engine](const PropertyList& props) -> ReturnValue {
             return engine->GameShoot(props["color"].value<std::string>());
@@ -179,6 +180,71 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
         "读取消消乐战况：active/won/lost/cleared/total/speed/nearest_row/colors/shot/last_result。",
         PropertyList(),
         [engine](const PropertyList&) -> ReturnValue { return engine->GameStatusJson(); });
+
+    mcp_server.AddTool(
+        "self.pov.next_mode",
+        "切到下一个模式（教学模式→娱乐模式顺序循环），返回新模式的名称。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->NextModeJson(); });
+
+    mcp_server.AddTool(
+        "self.pov.show_words",
+        "把一段英文按页循环显示在棒子上（每页最多8个字符，优先按空格断词）。",
+        PropertyList({Property("text", kPropertyTypeString),
+                      Property("page_ms", kPropertyTypeInteger, 1200, 400, 5000)}),
+        [engine](const PropertyList& props) -> ReturnValue {
+            return engine->ShowWords(props["text"].value<std::string>(),
+                                     props["page_ms"].value<int>());
+        });
+
+    mcp_server.AddTool(
+        "self.pov.show_judge",
+        "在棒子上显示判分结果：ok=true 绿勾，false 红叉，约1.5秒后恢复原模式。",
+        PropertyList({Property("ok", kPropertyTypeBoolean, true)}),
+        [engine](const PropertyList& props) -> ReturnValue {
+            return engine->ShowJudge(props["ok"].value<bool>());
+        });
+
+    mcp_server.AddTool(
+        "self.pov.word_start",
+        "开始一局猜单词：返回英文单词与中文意思（中文只用于判分，不要提前告诉学生）。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->WordStart(); });
+
+    mcp_server.AddTool(
+        "self.pov.word_answer",
+        "提交学生对猜单词的中文回答：correct=true/false。返回 result=next/retry/reveal 与下一词。",
+        PropertyList({Property("correct", kPropertyTypeBoolean, false)}),
+        [engine](const PropertyList& props) -> ReturnValue {
+            return engine->WordAnswer(props["correct"].value<bool>());
+        });
+
+    mcp_server.AddTool(
+        "self.pov.word_next",
+        "猜单词讲解完毕后换下一个单词。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->WordNext(); });
+
+    mcp_server.AddTool(
+        "self.pov.word_status",
+        "读取猜单词战况：active/round/score/streak/word/revealed（未揭示时不返回中文意思）。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->WordStatusJson(); });
+
+    mcp_server.AddTool(
+        "self.pov.word_stop",
+        "结束猜单词游戏。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->WordStop(); });
+
+    mcp_server.AddTool(
+        "self.pov.set_sound",
+        "识音亮灯映射：source -1不变 0=音量 1=音高；gain 50-300（-1不变）。",
+        PropertyList({Property("source", kPropertyTypeInteger, -1, -1, 1),
+                      Property("gain", kPropertyTypeInteger, -1, -1, 300)}),
+        [engine](const PropertyList& props) -> ReturnValue {
+            return engine->SetSound(props["source"].value<int>(), props["gain"].value<int>());
+        });
 
     ESP_LOGI(TAG, "registered self.pov.* MCP tools");
 }
