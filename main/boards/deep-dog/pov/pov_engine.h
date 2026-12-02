@@ -230,6 +230,8 @@ private:
     int sound_pitch_hz_ = 0;    /* 0=无声 */
     int64_t sound_last_us_ = 0;
     int pitch_conf_hits_ = 0;
+    int pitch_last_hz_ = 0;      /* 上一帧检测到的音高（稳定性判据） */
+    int64_t pitch_last_us_ = 0;  /* 最近一次“稳定音高”的时间 */
     int16_t pitch_buf_[1024] = {};
 
     /* 动感秀（POV-09）：-1=自动轮换，0..5 固定 */

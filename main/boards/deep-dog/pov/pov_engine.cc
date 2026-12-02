@@ -696,6 +696,8 @@ void PovEngine::SetModeLocked(PovMode mode) {
         sound_level_ = 0;
         sound_pitch_hz_ = 0;
         pitch_conf_hits_ = 0;
+        pitch_last_hz_ = 0;
+        pitch_last_us_ = 0;
         sound_last_us_ = 0;
     }
     if (mode == PovMode::kShow) {
@@ -1466,10 +1468,16 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                 const int lit_begin = flip_rows_ ? (rows_ - lit) : 0;
                 const int lit_end = flip_rows_ ? rows_ : lit;
                 if (iy >= lit_begin && iy < lit_end) {
-                    px = rainbow ? PovHsvToRgb(360.0f * static_cast<float>(iy) /
-                                                   static_cast<float>(std::max(1, rows_)),
-                                               1.0f, 1.0f)
-                                 : color_;
+                    /* 七彩：沿灯带渐变 + 按 SOUND_RAINBOW_FLOW_DEG_PER_SEC 随时间流动 */
+                    px = rainbow
+                             ? PovHsvToRgb(360.0f * static_cast<float>(iy) /
+                                                   static_cast<float>(std::max(1, rows_)) +
+                                               static_cast<float>(now) *
+                                                   static_cast<float>(
+                                                       DEEP_DOG_POV_SOUND_RAINBOW_FLOW_DEG_PER_SEC) /
+                                                   1000.0f,
+                                           1.0f, 1.0f)
+                             : color_;
                 }
                 break;
             }
@@ -2053,6 +2061,8 @@ bool PovEngine::SetSound(int source, int gain) {
         sound_lit_ = 0.0f;
         sound_pitch_hz_ = 0;
         pitch_conf_hits_ = 0;
+        pitch_last_hz_ = 0;
+        pitch_last_us_ = 0;
     }
     if (AudioService* audio = audio_service_.load()) {
         /* 空闲监听：source=0 也要读麦；音高模式额外开采样环 */
@@ -2091,8 +2101,10 @@ void PovEngine::UpdateSoundLocked(uint32_t now_ms) {
     } else {
         constexpr int kN = 1024;
         target = 0.0f;
-        sound_pitch_hz_ = 0;
-        if (audio->CopyRecentSamples(pitch_buf_, kN)) {
+        const int min_lag = std::max(1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MAX_HZ);
+        const int max_lag = std::min(kN - 1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MIN_HZ);
+        int detected_hz = 0;
+        if (max_lag >= min_lag && audio->CopyRecentSamples(pitch_buf_, kN)) {
             float mean = 0.0f;
             for (int i = 0; i < kN; ++i) {
                 mean += static_cast<float>(pitch_buf_[i]);
@@ -2104,36 +2116,85 @@ void PovEngine::UpdateSoundLocked(uint32_t now_ms) {
                 energy += v * v;
             }
             if (energy > 1.0e6f) {
-                const int min_lag = std::max(1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MAX_HZ);
-                const int max_lag = std::min(kN - 1, 16000 / DEEP_DOG_POV_SOUND_PITCH_MIN_HZ);
-                float best = 0.0f;
-                int best_lag = 0;
-                for (int lag = min_lag; lag <= max_lag; ++lag) {
-                    float acc = 0.0f;
-                    for (int i = 0; i < kN - lag; ++i) {
-                        acc += (static_cast<float>(pitch_buf_[i]) - mean) *
-                               (static_cast<float>(pitch_buf_[i + lag]) - mean);
+                /* NSDF（McLeod）：2Σx[i]x[i+τ] / Σ(x[i]²+x[i+τ]²)。
+                 * 白噪声≈0（不会被最短 lag 骗成高音），周期信号峰值≈1。 */
+                float norms[128] = {};
+                const int n = max_lag - min_lag + 1;
+                if (n > 0 && n <= static_cast<int>(sizeof(norms) / sizeof(norms[0]))) {
+                    for (int k = 0; k < n; ++k) {
+                        const int lag = min_lag + k;
+                        float num = 0.0f;
+                        float den = 0.0f;
+                        for (int i = 0; i < kN - lag; ++i) {
+                            const float a = static_cast<float>(pitch_buf_[i]) - mean;
+                            const float b = static_cast<float>(pitch_buf_[i + lag]) - mean;
+                            num += a * b;
+                            den += a * a + b * b;
+                        }
+                        norms[k] = (den > 0.0f) ? (2.0f * num / den) : 0.0f;
                     }
-                    const float norm = acc / energy;
-                    if (norm > best) {
-                        best = norm;
-                        best_lag = lag;
+                    float best = 0.0f;
+                    for (int k = 0; k < n; ++k) {
+                        if (norms[k] > best) {
+                            best = norms[k];
+                        }
+                    }
+                    const float conf =
+                        static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MIN_CONF) / 100.0f;
+                    if (best >= conf) {
+                        /* 只接受区间内部的局部极大：低频底噪（空调/电源哼声）在 lag17..106
+                         * 内是一条单调下降的旁瓣，没有内部极大 → 直接判为无效，
+                         * 否则会被当成 941Hz（min_lag）。 */
+                        int pick = -1;
+                        for (int k = 1; k + 1 < n; ++k) {
+                            if (norms[k] >= 0.9f * best && norms[k] >= norms[k - 1] &&
+                                norms[k] >= norms[k + 1]) {
+                                pick = k;
+                                break;
+                            }
+                        }
+                        if (pick >= 0) {
+                            /* 抛物线插值细化 lag，消除 1 个采样的量化误差 */
+                            float refined = static_cast<float>(min_lag + pick);
+                            if (pick > 0 && pick + 1 < n) {
+                                const float y0 = norms[pick - 1];
+                                const float y1 = norms[pick];
+                                const float y2 = norms[pick + 1];
+                                const float d = y0 - 2.0f * y1 + y2;
+                                if (fabsf(d) > 1.0e-6f) {
+                                    refined += 0.5f * (y0 - y2) / d;
+                                }
+                            }
+                            if (refined > 1.0f) {
+                                detected_hz = static_cast<int>(16000.0f / refined + 0.5f);
+                            }
+                        }
                     }
                 }
-                if (best >= static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MIN_CONF) / 100.0f &&
-                    best_lag > 0) {
-                    sound_pitch_hz_ = 16000 / best_lag;
-                    ++pitch_conf_hits_;
-                } else {
-                    pitch_conf_hits_ = 0;
-                }
-            } else {
-                pitch_conf_hits_ = 0;
+            }
+        }
+        /* 稳定性：连续 N 帧相对变化 ≤ PCT% 才认（口风琴稳定，噪声 lag 会乱跳） */
+        if (detected_hz > 0) {
+            const int tol = std::max(1, pitch_last_hz_ * DEEP_DOG_POV_SOUND_PITCH_STABLE_PCT / 100);
+            const int diff = detected_hz - pitch_last_hz_;
+            const bool stable = pitch_last_hz_ > 0 && (diff < 0 ? -diff : diff) <= tol;
+            pitch_conf_hits_ = stable ? (pitch_conf_hits_ + 1) : 1;
+            pitch_last_hz_ = detected_hz;
+            if (pitch_conf_hits_ >= DEEP_DOG_POV_SOUND_PITCH_STABLE_FRAMES) {
+                sound_pitch_hz_ = detected_hz;
+                pitch_last_us_ = now_us;
             }
         } else {
             pitch_conf_hits_ = 0;
+            pitch_last_hz_ = 0;
         }
-        if (pitch_conf_hits_ >= 2 && sound_pitch_hz_ > 0) {
+        /* 静音超时：超过 SILENCE_MS 没有稳定音高 → 归零熄灭 */
+        if (pitch_last_us_ == 0 ||
+            now_us - pitch_last_us_ >
+                static_cast<int64_t>(DEEP_DOG_POV_SOUND_PITCH_SILENCE_MS) * 1000) {
+            sound_pitch_hz_ = 0;
+        }
+        if (sound_pitch_hz_ > 0) {
             const float lo = logf(static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MIN_HZ));
             const float hi = logf(static_cast<float>(DEEP_DOG_POV_SOUND_PITCH_MAX_HZ));
             float norm = (logf(static_cast<float>(sound_pitch_hz_)) - lo) / (hi - lo);

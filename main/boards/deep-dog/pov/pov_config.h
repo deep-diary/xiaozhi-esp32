@@ -264,14 +264,25 @@ struct PovRgb {
 #define DEEP_DOG_POV_SOUND_STALE_MS 600
 #endif
 #ifndef DEEP_DOG_POV_SOUND_PITCH_MIN_HZ
-#define DEEP_DOG_POV_SOUND_PITCH_MIN_HZ 80
+#define DEEP_DOG_POV_SOUND_PITCH_MIN_HZ 150
 #endif
 #ifndef DEEP_DOG_POV_SOUND_PITCH_MAX_HZ
-#define DEEP_DOG_POV_SOUND_PITCH_MAX_HZ 1000
+#define DEEP_DOG_POV_SOUND_PITCH_MAX_HZ 900
 #endif
-/** 自相关归一化峰值阈值（×100）：低于视为无声 */
+/** 归一化自相关峰值阈值（×100）：低于此值不认（噪声底） */
 #ifndef DEEP_DOG_POV_SOUND_PITCH_MIN_CONF
-#define DEEP_DOG_POV_SOUND_PITCH_MIN_CONF 30
+#define DEEP_DOG_POV_SOUND_PITCH_MIN_CONF 55
+#endif
+/** 连续 N 帧音高相对变化 ≤ PCT% 才认（抑制噪声抖动） */
+#ifndef DEEP_DOG_POV_SOUND_PITCH_STABLE_FRAMES
+#define DEEP_DOG_POV_SOUND_PITCH_STABLE_FRAMES 3
+#endif
+#ifndef DEEP_DOG_POV_SOUND_PITCH_STABLE_PCT
+#define DEEP_DOG_POV_SOUND_PITCH_STABLE_PCT 6
+#endif
+/** 超过该时长没有稳定音高 → 视为静音，强制熄灭 */
+#ifndef DEEP_DOG_POV_SOUND_PITCH_SILENCE_MS
+#define DEEP_DOG_POV_SOUND_PITCH_SILENCE_MS 250
 #endif
 /** 灯数平滑系数（×100）：上升快、回落慢 */
 #ifndef DEEP_DOG_POV_SOUND_ATTACK
@@ -279,6 +290,10 @@ struct PovRgb {
 #endif
 #ifndef DEEP_DOG_POV_SOUND_DECAY
 #define DEEP_DOG_POV_SOUND_DECAY 12
+#endif
+/** 七彩流动速度（度/秒）：识音模式 rainbow 色相随时间旋转；0=静止不流动 */
+#ifndef DEEP_DOG_POV_SOUND_RAINBOW_FLOW_DEG_PER_SEC
+#define DEEP_DOG_POV_SOUND_RAINBOW_FLOW_DEG_PER_SEC 90
 #endif
 
 /* ---- 氛围灯效（POV-07）---- */

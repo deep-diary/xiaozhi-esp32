@@ -55,3 +55,4 @@
 | [LL-012](./LL-012-pov-starves-audio-afe.md) | POV 忙等任务优先级高于 audio_afe，导致语音唤醒失效 | POV / 忙等 / 任务优先级 / audio_afe / WakeNet 漏检 |
 | [LL-013](./LL-013-pov-trigger-idle-busywait-wdt.md) | POV 触发模式空闲忙等，饿死 IDLE1 触发 Task WDT | task_wdt / IDLE1 / pov_scan / 忙等 / vTaskDelay / 触发同步 |
 | [LL-014](./LL-014-es8311-one-shot-init.md) | ES8311 只在构造时 open 一次：一次 I2C 失败就整机“喊不醒”，只能复位恢复 | ES8311 / es8311_codec_new / I2C 首写失败 / 唤醒词 / 静默无声 / 软复位不复位外设 |
+| [LL-015](./LL-015-pitch-autocorrelation-minlag-bias.md) | 自相关测音高：静音被锁成 941Hz、真音高偏高 7% | NSDF / 最短 lag / 旁瓣 / 抛物线插值 / 音高 941Hz / 底噪哼声 |
