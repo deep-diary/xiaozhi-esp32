@@ -45,7 +45,7 @@ void DeepDogPovInit(void) {
     g_engine->SetAudioService(&Application::GetInstance().GetAudioService());
 
     g_engine->Start();
-    g_engine->SetMode("dot");
+    g_engine->SetMode(DEEP_DOG_POV_DEFAULT_MODE_NAME);
     ESP_LOGI(TAG, "POV ready (gpio=%d count=%d)", static_cast<int>(DEEP_DOG_POV_STRIP0_GPIO),
              DEEP_DOG_POV_STRIP0_COUNT);
 }

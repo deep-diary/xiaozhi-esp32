@@ -86,6 +86,70 @@ void AddWordToJson(cJSON* root, const PovWordGame& w, bool with_meaning) {
     }
 }
 
+/**
+ * 逐列时长表：总时长不变，只在列间重新分配。
+ * profile=1 用 u(k)=acos(1-2k/N)/π 的角度均匀划分，中间列短、两端列长；
+ * 权重夹紧到 [0.35/N, 2.5/N] 再归一化，避免端列被拉到不可控。
+ */
+void ComputeScanProfile(int cols, int64_t base_us, int profile, int64_t* out, int* out_count) {
+    if (!out || !out_count) {
+        return;
+    }
+    *out_count = 0;
+    if (cols <= 0 || cols > DEEP_DOG_POV_MAX_COLS || base_us <= 0) {
+        return;
+    }
+    if (profile != 1) {
+        for (int k = 0; k < cols; ++k) {
+            out[k] = base_us;
+        }
+        *out_count = cols;
+        return;
+    }
+    /* 只做轻微差异：权重夹在平均列间隔的 80%..125%，避免端列被拉得过宽、中间被压得过短 */
+    const double wmin = static_cast<double>(DEEP_DOG_POV_TRIGGER_WEIGHT_MIN_PCT) / 100.0 / cols;
+    const double wmax = static_cast<double>(DEEP_DOG_POV_TRIGGER_WEIGHT_MAX_PCT) / 100.0 / cols;
+    double w[DEEP_DOG_POV_MAX_COLS] = {};
+    double sum = 0.0;
+    for (int k = 0; k < cols; ++k) {
+        const double u0 = acos(1.0 - 2.0 * k / cols) / M_PI;
+        const double u1 = acos(1.0 - 2.0 * (k + 1) / cols) / M_PI;
+        double wk = u1 - u0;
+        if (wk < wmin) {
+            wk = wmin;
+        }
+        if (wk > wmax) {
+            wk = wmax;
+        }
+        w[k] = wk;
+        sum += wk;
+    }
+    const int64_t total_us = base_us * cols;
+    for (int k = 0; k < cols; ++k) {
+        int64_t iv = static_cast<int64_t>(total_us * (w[k] / sum));
+        if (iv < DEEP_DOG_POV_TRIGGER_MIN_INTERVAL_US) {
+            iv = DEEP_DOG_POV_TRIGGER_MIN_INTERVAL_US;
+        }
+        if (iv > DEEP_DOG_POV_TRIGGER_MAX_INTERVAL_US) {
+            iv = DEEP_DOG_POV_TRIGGER_MAX_INTERVAL_US;
+        }
+        out[k] = iv;
+    }
+    *out_count = cols;
+}
+
+/** 动感秀效果名（POV-09，与 set_show 的 effect 序号一致） */
+const char* ShowEffectName(int effect) {
+    static const char* kNames[DEEP_DOG_POV_SHOW_EFFECT_COUNT] = {
+        "wave", "pulse", "collide", "vortex", "rain", "aura",
+        "chase", "comet", "ripple", "firefly", "theater", "lightning",
+    };
+    if (effect < 0 || effect >= DEEP_DOG_POV_SHOW_EFFECT_COUNT) {
+        return "";
+    }
+    return kNames[effect];
+}
+
 std::string DumpJson(cJSON* root) {
     if (!root) {
         return "{}";
@@ -255,6 +319,10 @@ void PovEngine::Stop() {
         return;
     }
     running_ = false;
+    if (AudioService* audio = audio_service_.load()) {
+        audio->EnableInputMonitor(false);
+        audio->EnableSampleTap(false);
+    }
     if (task_) {
         vTaskDelay(pdMS_TO_TICKS(30));
         vTaskDelete(task_);
@@ -400,6 +468,7 @@ void PovEngine::TaskLoop() {
                         scan_col_ = 0;
                         scan_next_us_ = live_us;
                         strip_blanked_ = false;
+                        BuildScanProfileLocked();
                     }
                     if (scan_col_ >= cols_) {
                         scanning_ = false;  /* 列数被调小：丢弃当前帧 */
@@ -414,11 +483,15 @@ void PovEngine::TaskLoop() {
                                 (mirror2 && cols_ > 0) ? (cols_ - 1 - src_col) : src_col,
                                 out2_vec_.data());
                         }
-                        ++scan_col_;
-                        const int64_t iv =
+                        const int64_t fallback_iv =
                             (trigger_interval_us_ > 0)
                                 ? trigger_interval_us_
                                 : static_cast<int64_t>(interval_ms_) * 1000;
+                        const int64_t iv =
+                            (scan_iv_count_ == cols_ && scan_col_ < scan_iv_count_)
+                                ? scan_iv_us_[scan_col_]
+                                : fallback_iv;
+                        ++scan_col_;
                         scan_next_us_ += iv;
                         if (scan_col_ >= cols_) {
                             scanning_ = false;
@@ -524,6 +597,8 @@ const char* PovEngine::ModeNameOf(PovMode mode) {
             return "solid";
         case PovMode::kGame:
             return "game";
+        case PovMode::kShow:
+            return "show";
     }
     return "off";
 }
@@ -569,6 +644,8 @@ bool PovEngine::ParseMode(const std::string& name, PovMode* out) {
         *out = PovMode::kSolid;
     } else if (name == "game" || name == "match") {
         *out = PovMode::kGame;
+    } else if (name == "show" || name == "dynamic" || name == "ambient") {
+        *out = PovMode::kShow;
     } else {
         return false;
     }
@@ -604,13 +681,25 @@ void PovEngine::SetModeLocked(PovMode mode) {
     trigger_interval_us_ = 0;
     judge_until_ms_ = 0;
     last_content_ms_ = NowMs();
-    /* 识音采样缓冲只在音高模式按需开启 */
+    /* 识音（POV-09）：离开即关监听/采样；进入清零并开空闲监听（音高模式额外开采样环） */
     if (AudioService* audio = audio_service_.load()) {
         if (prev == PovMode::kSound && mode != PovMode::kSound) {
             audio->EnableSampleTap(false);
-        } else if (mode == PovMode::kSound && sound_source_ == 1) {
-            audio->EnableSampleTap(true);
+            audio->EnableInputMonitor(false);
+        } else if (mode == PovMode::kSound) {
+            audio->EnableInputMonitor(true);
+            audio->EnableSampleTap(sound_source_ == 1);
         }
+    }
+    if (mode == PovMode::kSound) {
+        sound_lit_ = 0.0f;
+        sound_level_ = 0;
+        sound_pitch_hz_ = 0;
+        pitch_conf_hits_ = 0;
+        sound_last_us_ = 0;
+    }
+    if (mode == PovMode::kShow) {
+        show_start_ms_ = NowMs();
     }
     switch (mode) {
         case PovMode::kText:
@@ -674,11 +763,21 @@ bool PovEngine::SetMode(const std::string& name) {
 void PovEngine::NextMode() {
     std::lock_guard<std::mutex> lk(mutex_);
     int next = static_cast<int>(mode_) + 1;
-    if (next > static_cast<int>(PovMode::kGame)) {
+    if (next > static_cast<int>(PovMode::kShow)) {
         next = 0;
     }
     SetModeLocked(static_cast<PovMode>(next));
     ESP_LOGI(TAG, "pov next mode=%s", ModeNameOf(mode_));
+}
+
+void PovEngine::PrevMode() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    int prev = static_cast<int>(mode_) - 1;
+    if (prev < 0) {
+        prev = static_cast<int>(PovMode::kShow);
+    }
+    SetModeLocked(static_cast<PovMode>(prev));
+    ESP_LOGI(TAG, "pov prev mode=%s", ModeNameOf(mode_));
 }
 
 bool PovEngine::SetColor(int r, int g, int b) {
@@ -728,6 +827,13 @@ bool PovEngine::SetBrightnessLevel(int level) {
     level = std::max(0, std::min(DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL, level));
     std::lock_guard<std::mutex> lk(mutex_);
     level_ = level;
+    return true;
+}
+
+bool PovEngine::SetBrightnessCap(int cap) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    brightness_cap_ = std::max(8, std::min(255, cap));
+    ESP_LOGI(TAG, "pov brightness cap=%d level=%d", brightness_cap_, level_);
     return true;
 }
 
@@ -845,7 +951,7 @@ bool PovEngine::SetSwing(int axis, int invert, int enable) {
     return true;
 }
 
-bool PovEngine::SetTrigger(int enable, int axis, int min_dps) {
+bool PovEngine::SetTrigger(int enable, int axis, int min_dps, int profile) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (axis >= 0) {
         if (axis > 3) {
@@ -856,6 +962,10 @@ bool PovEngine::SetTrigger(int enable, int axis, int min_dps) {
     if (min_dps > 0) {
         trigger_min_dps_ = std::max(10, std::min(200, min_dps));
     }
+    if (profile >= 0) {
+        trigger_profile_ = (profile != 0) ? 1 : 0;
+        scan_iv_count_ = 0;  /* 下一帧起帧时重建 */
+    }
     if (enable >= 0) {
         trigger_enable_ = enable != 0;
     }
@@ -865,10 +975,18 @@ bool PovEngine::SetTrigger(int enable, int axis, int min_dps) {
         trigger_dir_ = 0;
         strip_blanked_ = false;
         trigger_interval_us_ = 0;
+        scan_iv_count_ = 0;
     }
-    ESP_LOGI(TAG, "pov trigger enable=%d axis=%d min_dps=%d", trigger_enable_ ? 1 : 0,
-             swing_axis_, trigger_min_dps_);
+    ESP_LOGI(TAG, "pov trigger enable=%d axis=%d min_dps=%d profile=%d", trigger_enable_ ? 1 : 0,
+             swing_axis_, trigger_min_dps_, trigger_profile_);
     return true;
+}
+
+void PovEngine::BuildScanProfileLocked() {
+    const int64_t base_us = (trigger_interval_us_ > 0)
+                                ? trigger_interval_us_
+                                : static_cast<int64_t>(interval_ms_) * 1000;
+    ComputeScanProfile(cols_, base_us, trigger_profile_, scan_iv_us_, &scan_iv_count_);
 }
 
 void PovEngine::SampleSwingLocked() {
@@ -1258,17 +1376,18 @@ void PovEngine::StartWinLocked(uint32_t now_ms) {
 
 void PovEngine::RenderColumnLocked(int col, StripColor* out) {
     const uint32_t now = now_ms_;
-    const int scale = level_ * DEEP_DOG_POV_BRIGHTNESS_CAP / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL;
+    const int scale = level_ * brightness_cap_ / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL;
     const bool rainbow = (color_mode_ == PovColorMode::kRainbow);
-    /* 挥动类：色相随列（一次挥动一道彩虹弧）；静态类：走 SlowRainbow 渐变 */
+    /* 挥动类：色相随列（一次挥动一道彩虹弧）；静态类：走 SlowRainbow 渐变
+     * POV-09：dot/surface 归入静态类——按列取色时静止不动会把同一颗灯每帧换 64 次色（“一闪一闪”）。 */
     const bool rainbow_swept =
-        rainbow && (mode_ == PovMode::kDot || mode_ == PovMode::kSurface ||
-                    mode_ == PovMode::kText || mode_ == PovMode::kClock ||
+        rainbow && (mode_ == PovMode::kText || mode_ == PovMode::kClock ||
                     mode_ == PovMode::kWords || mode_ == PovMode::kSpeak ||
                     mode_ == PovMode::kImage);
     const bool rainbow_static =
         rainbow && (mode_ == PovMode::kSolid || mode_ == PovMode::kBreathe ||
-                    mode_ == PovMode::kMarquee);
+                    mode_ == PovMode::kMarquee || mode_ == PovMode::kDot ||
+                    mode_ == PovMode::kSurface);
     PovRgb base = color_;
     if (rainbow_swept) {
         base = PovHsvToRgb(cols_ > 0 ? (360.0f * col / cols_) : 0.0f, 1.0f, 1.0f);
@@ -1340,9 +1459,13 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                 break;
             }
             case PovMode::kSound: {
-                /* 识音亮灯：点亮灯数 = 平滑后的 sound_lit_ */
-                const int lit = static_cast<int>(sound_lit_ + 0.5f);
-                if (iy < lit) {
+                /* 识音亮灯：点亮灯数 = 平滑后的 sound_lit_
+                 * 方向（POV-09）：灯珠数据入口在近端（LED0，竖起来的下端）。
+                 * flip_rows=1 时逻辑 row0→物理 LED63，故“物理近端先亮”取逻辑 rows-lit..rows-1。 */
+                const int lit = std::min(rows_, std::max(0, static_cast<int>(sound_lit_ + 0.5f)));
+                const int lit_begin = flip_rows_ ? (rows_ - lit) : 0;
+                const int lit_end = flip_rows_ ? rows_ : lit;
+                if (iy >= lit_begin && iy < lit_end) {
                     px = rainbow ? PovHsvToRgb(360.0f * static_cast<float>(iy) /
                                                    static_cast<float>(std::max(1, rows_)),
                                                1.0f, 1.0f)
@@ -1392,6 +1515,202 @@ void PovEngine::RenderColumnLocked(int col, StripColor* out) {
                           static_cast<uint8_t>(c.b * f + 0.5f)};
                     break;
                 }
+                break;
+            }
+            case PovMode::kShow: {
+                /* 动感秀（POV-09）：6 种 1 维动感效果，每 SHOW_SEG_MS 轮换；set_show 可固定 */
+                const int n_eff = DEEP_DOG_POV_SHOW_EFFECT_COUNT;
+                const uint32_t show_base =
+                    (show_start_ms_ != 0 && now >= show_start_ms_) ? (now - show_start_ms_) : now;
+                const int eff = (show_effect_ >= 0)
+                                    ? std::min(show_effect_, n_eff - 1)
+                                    : static_cast<int>((show_base / DEEP_DOG_POV_SHOW_SEG_MS) %
+                                                       static_cast<uint32_t>(n_eff));
+                const float rows_f = static_cast<float>(std::max(1, rows_));
+                const float mid = (rows_f - 1.0f) * 0.5f;
+                const float y = static_cast<float>(iy);
+                float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f;
+                auto add = [&](float hue, float f) {
+                    if (f <= 0.0f) {
+                        return;
+                    }
+                    const PovRgb c = rainbow ? PovHsvToRgb(hue, 1.0f, 1.0f) : color_;
+                    acc_r += static_cast<float>(c.r) * f;
+                    acc_g += static_cast<float>(c.g) * f;
+                    acc_b += static_cast<float>(c.b) * f;
+                };
+                switch (eff) {
+                    case 0: { /* 彩虹行波 */
+                        const float t = static_cast<float>(now % 20000u) / 20000.0f;
+                        const float hue = fmodf(3.0f * y + 360.0f * t, 360.0f);
+                        const float br = 0.72f + 0.28f * sinf(6.2831853f * (t * 3.0f + y / rows_f));
+                        add(hue, br);
+                        break;
+                    }
+                    case 1: { /* 心跳扩散 */
+                        const uint32_t beat_ms = 667; /* 90BPM */
+                        const float ph = static_cast<float>(now % beat_ms) /
+                                         static_cast<float>(beat_ms);
+                        const float radius = ph * (mid + 1.0f);
+                        const float dd = fabsf(fabsf(y - mid) - radius);
+                        const float f = expf(-dd * dd / 2.0f);
+                        const float hue =
+                            fmodf(static_cast<float>((now / beat_ms) % 9u) * 40.0f, 360.0f);
+                        add(hue, 0.08f + 0.92f * f);
+                        break;
+                    }
+                    case 2: { /* 对撞火花 */
+                        const uint32_t cycle = 1800;
+                        const uint32_t tt = now % cycle;
+                        if (tt < 1400) {
+                            const float p = static_cast<float>(tt) / 1400.0f;
+                            const float head = p * (mid + 1.0f);
+                            const float dd = fabsf(fabsf(y - mid) - head);
+                            const float f = expf(-dd * dd / 1.4f);
+                            add(fmodf(static_cast<float>(now / 6), 360.0f), f);
+                        } else {
+                            const float f = 1.0f - static_cast<float>(tt - 1400) / 400.0f;
+                            acc_r += 255.0f * f;
+                            acc_g += 235.0f * f;
+                            acc_b += 190.0f * f;
+                        }
+                        break;
+                    }
+                    case 3: { /* 双向旋涡 */
+                        const float t = static_cast<float>(now % 2400u) / 2400.0f;
+                        const float p1 = fmodf(t * 2.0f, 1.0f) * rows_f;
+                        const float p2 = fmodf(2.0f - t * 2.0f, 1.0f) * rows_f;
+                        auto band = [&](float pos) {
+                            const float dd = fabsf(y - pos);
+                            return std::max(0.0f, 1.0f - dd / 8.0f);
+                        };
+                        const float f = std::min(1.0f, band(p1) + band(p2));
+                        add(fmodf(y * 6.0f + static_cast<float>(now / 8), 360.0f), f);
+                        break;
+                    }
+                    case 4: { /* 流星雨 */
+                        for (int k = 0; k < 8; ++k) {
+                            const uint32_t per = 900u + static_cast<uint32_t>(k) * 130u;
+                            const uint32_t phase = (static_cast<uint32_t>(k) * 271u) % per;
+                            const float ph = static_cast<float>((now + phase) % per) /
+                                             static_cast<float>(per);
+                            const float head = ph * (rows_f + 12.0f);
+                            const float dd = head - y;
+                            if (dd >= 0.0f && dd < 12.0f) {
+                                const float f = 1.0f - dd / 12.0f;
+                                add(fmodf(static_cast<float>(k) * 47.0f +
+                                              static_cast<float>(now / 16),
+                                          360.0f),
+                                    f * f);
+                            }
+                        }
+                        break;
+                    }
+                    case 5: { /* 呼吸虹彩 */
+                        const float t = static_cast<float>(now % 3000u) / 3000.0f;
+                        const float breathe = 0.25f + 0.75f * (0.5f - 0.5f * cosf(t * 6.2831853f));
+                        const float spot =
+                            fmodf(static_cast<float>(now % 6000u) / 6000.0f * (rows_f + 16.0f),
+                                  rows_f + 16.0f) -
+                            8.0f;
+                        const float dd = fabsf(y - spot);
+                        const float glow = std::max(0.0f, 1.0f - dd / 10.0f);
+                        const float hue = fmodf(y * 5.0f + static_cast<float>(now / 25), 360.0f);
+                        add(hue, breathe * (0.55f + 0.45f * glow));
+                        break;
+                    }
+                    case 6: { /* 追逐流光：3 个等间距亮点沿整条循环追逐 */
+                        const float seg = rows_f / 3.0f;
+                        const float head =
+                            fmodf(static_cast<float>(now % 2400u) / 2400.0f * rows_f, rows_f);
+                        for (int k = 0; k < 3; ++k) {
+                            const float hp = fmodf(head + seg * static_cast<float>(k), rows_f);
+                            float dd = fabsf(y - hp);
+                            if (dd > rows_f * 0.5f) {
+                                dd = rows_f - dd; /* 首尾环绕 */
+                            }
+                            const float f = std::max(0.0f, 1.0f - dd / 6.0f);
+                            if (f > 0.0f) {
+                                add(fmodf(hp * 5.0f + static_cast<float>(now / 20), 360.0f), f);
+                            }
+                        }
+                        break;
+                    }
+                    case 7: { /* 彗星往返：单头三角波 + 18 颗长尾 */
+                        const uint32_t per = 2600;
+                        const float t = static_cast<float>(now % per) / static_cast<float>(per);
+                        const float tri = (t < 0.5f) ? (t * 2.0f) : (2.0f - t * 2.0f);
+                        const float head = tri * (rows_f - 1.0f);
+                        const float dir = (t < 0.5f) ? 1.0f : -1.0f;
+                        const float dd = (head - y) * dir; /* 头后方的距离 >0 */
+                        if (dd >= 0.0f && dd < 18.0f) {
+                            const float f = powf(1.0f - dd / 18.0f, 2.0f);
+                            add(fmodf(head * 2.0f + static_cast<float>(now / 30), 360.0f), f);
+                        }
+                        break;
+                    }
+                    case 8: { /* 心跳涟漪：从中点向两端扩散的亮环 */
+                        const uint32_t per = 1600;
+                        const float ph = static_cast<float>(now % per) / static_cast<float>(per);
+                        const float radius = ph * (mid + 5.0f);
+                        const float dd = fabsf(fabsf(y - mid) - radius);
+                        const float f = expf(-dd * dd / 3.0f) * (1.0f - 0.55f * ph);
+                        add(fmodf(200.0f + static_cast<float>(now / 25), 360.0f), f);
+                        break;
+                    }
+                    case 9: { /* 萤火虫：8 个暖黄光点慢漂移 + 独立呼吸 */
+                        for (int k = 0; k < 8; ++k) {
+                            const uint32_t per = 1800u + static_cast<uint32_t>(k) * 230u;
+                            const uint32_t ph0 = (static_cast<uint32_t>(k) * 577u) % per;
+                            const float ph = static_cast<float>((now + ph0) % per) /
+                                             static_cast<float>(per);
+                            const int pos = static_cast<int>(fmodf(
+                                static_cast<float>(k * 9) + ph * (rows_f - 1.0f), rows_f));
+                            if (pos != iy) {
+                                continue;
+                            }
+                            const float f = 0.25f + 0.75f * (0.5f - 0.5f * cosf(ph * 6.2831853f));
+                            acc_r += 255.0f * f;
+                            acc_g += 195.0f * f;
+                            acc_b += 80.0f * f;
+                        }
+                        break;
+                    }
+                    case 10: { /* 剧院跑灯：3 亮 5 灭，每 120ms 走一格 */
+                        const int step = static_cast<int>((now / 120u) % 8u);
+                        if (((iy - step + rows_) % 8) < 3) {
+                            add(fmodf(static_cast<float>(now / 18), 360.0f), 1.0f);
+                        }
+                        break;
+                    }
+                    case 11: { /* 闪电：周期性冷白闪 + 随机分段微亮 */
+                        const uint32_t cycle = 3200;
+                        const uint32_t tt = now % cycle;
+                        if (tt < 120) {
+                            const float f = 1.0f - static_cast<float>(tt) / 120.0f;
+                            acc_r += 235.0f * f;
+                            acc_g += 240.0f * f;
+                            acc_b += 255.0f * f;
+                        } else {
+                            const int seg = iy / 8;
+                            const uint32_t seed = (now / cycle) * 2654435761u +
+                                                  static_cast<uint32_t>(seg) * 97u;
+                            if (((seed >> 13) & 7u) == 0u) {
+                                const float glow = 0.5f + 0.5f * sinf(
+                                    static_cast<float>(now % 500u) / 500.0f * 6.2831853f);
+                                add(fmodf(static_cast<float>(seed >> 5), 360.0f),
+                                    0.12f + 0.12f * glow);
+                            }
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+                auto clamp8 = [](float v) {
+                    return static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, v)));
+                };
+                px = {clamp8(acc_r), clamp8(acc_g), clamp8(acc_b)};
                 break;
             }
             case PovMode::kBreathe: {
@@ -1710,20 +2029,37 @@ void PovEngine::AdvanceSpeakPageLocked(uint32_t now_ms) {
 /* ---------------- 识音亮灯（POV-07） ---------------- */
 
 void PovEngine::SetAudioService(AudioService* svc) {
-    audio_service_.store(svc);
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        audio_service_.store(svc);
+        /* 绑定时若已在识音模式，补开空闲监听（POV-09） */
+        if (svc && mode_ == PovMode::kSound) {
+            svc->EnableInputMonitor(true);
+            svc->EnableSampleTap(sound_source_ == 1);
+        }
+    }
 }
 
 bool PovEngine::SetSound(int source, int gain) {
     std::lock_guard<std::mutex> lk(mutex_);
+    const int prev_source = sound_source_;
     if (source >= 0) {
         sound_source_ = source ? 1 : 0;
     }
     if (gain > 0) {
         sound_gain_ = std::max(50, std::min(300, gain));
     }
+    if (sound_source_ != prev_source) {
+        sound_lit_ = 0.0f;
+        sound_pitch_hz_ = 0;
+        pitch_conf_hits_ = 0;
+    }
     if (AudioService* audio = audio_service_.load()) {
+        /* 空闲监听：source=0 也要读麦；音高模式额外开采样环 */
+        audio->EnableInputMonitor(mode_ == PovMode::kSound);
         audio->EnableSampleTap(mode_ == PovMode::kSound && sound_source_ == 1);
     }
+    ESP_LOGI(TAG, "pov sound source=%d gain=%d", sound_source_, sound_gain_);
     return true;
 }
 
@@ -1745,7 +2081,11 @@ void PovEngine::UpdateSoundLocked(uint32_t now_ms) {
 
     float target = 0.0f;
     if (sound_source_ == 0) {
-        sound_level_ = audio->GetInputLevel();
+        /* 电平新鲜度：超过 SOUND_STALE_MS 无新数据（TTS/无麦）按无声处理，避免冻结 */
+        const int64_t level_ms = audio->GetInputLevelMs();
+        const int64_t age_ms = now_us / 1000 - level_ms;
+        const bool fresh = level_ms > 0 && age_ms <= DEEP_DOG_POV_SOUND_STALE_MS;
+        sound_level_ = fresh ? audio->GetInputLevel() : 0;
         target = static_cast<float>(sound_level_) * static_cast<float>(rows_) *
                  static_cast<float>(sound_gain_) / 100.0f / 60.0f;
     } else {
@@ -1812,13 +2152,41 @@ void PovEngine::UpdateSoundLocked(uint32_t now_ms) {
     }
 }
 
+bool PovEngine::SetShow(int effect) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (effect < 0) {
+        show_effect_ = -1;
+    } else {
+        show_effect_ = std::min(effect, DEEP_DOG_POV_SHOW_EFFECT_COUNT - 1);
+    }
+    show_start_ms_ = NowMs();
+    ESP_LOGI(TAG, "pov show effect=%d", show_effect_);
+    return true;
+}
+
 std::string PovEngine::NextModeJson() {
     std::lock_guard<std::mutex> lk(mutex_);
     int next = static_cast<int>(mode_) + 1;
-    if (next > static_cast<int>(PovMode::kGame)) {
+    if (next > static_cast<int>(PovMode::kShow)) {
         next = 0;
     }
     SetModeLocked(static_cast<PovMode>(next));
+    cJSON* root = cJSON_CreateObject();
+    if (!root) {
+        return "{}";
+    }
+    cJSON_AddStringToObject(root, "mode", ModeNameOf(mode_));
+    cJSON_AddNumberToObject(root, "index", static_cast<int>(mode_));
+    return DumpJson(root);
+}
+
+std::string PovEngine::PrevModeJson() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    int prev = static_cast<int>(mode_) - 1;
+    if (prev < 0) {
+        prev = static_cast<int>(PovMode::kShow);
+    }
+    SetModeLocked(static_cast<PovMode>(prev));
     cJSON* root = cJSON_CreateObject();
     if (!root) {
         return "{}";
@@ -1842,8 +2210,9 @@ std::string PovEngine::StatusJson() const {
     cJSON_AddNumberToObject(root, "g", color_.g);
     cJSON_AddNumberToObject(root, "b", color_.b);
     cJSON_AddNumberToObject(root, "level", level_);
+    cJSON_AddNumberToObject(root, "brightness_cap", brightness_cap_);
     cJSON_AddNumberToObject(root, "brightness",
-                            level_ * DEEP_DOG_POV_BRIGHTNESS_CAP / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL);
+                            level_ * brightness_cap_ / DEEP_DOG_POV_MAX_BRIGHTNESS_LEVEL);
     cJSON_AddNumberToObject(root, "columns", cols_);
     cJSON_AddNumberToObject(root, "interval_ms", interval_ms_);
     cJSON_AddNumberToObject(root, "row_offset", row_offset_);
@@ -1869,11 +2238,47 @@ std::string PovEngine::StatusJson() const {
                                                                        : static_cast<int64_t>(interval_ms_) * 1000) /
                                              1000));
     cJSON_AddNumberToObject(root, "half_period_ms", static_cast<int>(half_period_us_ / 1000));
+    {
+        int64_t prof[DEEP_DOG_POV_MAX_COLS] = {};
+        int cnt = 0;
+        const int64_t base_us = (trigger_interval_us_ > 0)
+                                    ? trigger_interval_us_
+                                    : static_cast<int64_t>(interval_ms_) * 1000;
+        ComputeScanProfile(cols_, base_us, trigger_profile_, prof, &cnt);
+        int64_t total_us = 0;
+        for (int k = 0; k < cnt; ++k) {
+            total_us += prof[k];
+        }
+        auto ms_of = [&prof](int idx, int count) -> int {
+            if (count <= 0) {
+                return 0;
+            }
+            const int k = std::max(0, std::min(count - 1, idx));
+            return static_cast<int>((prof[k] + 500) / 1000);
+        };
+        cJSON_AddNumberToObject(root, "trigger_profile", trigger_profile_);
+        cJSON_AddNumberToObject(root, "scan_iv_ms_edge", ms_of(0, cnt));
+        cJSON_AddNumberToObject(root, "scan_iv_ms_mid", ms_of(cnt / 2, cnt));
+        cJSON_AddNumberToObject(root, "scan_iv_ms_last", ms_of(cnt - 1, cnt));
+        cJSON_AddNumberToObject(root, "scan_total_ms", static_cast<int>(total_us / 1000));
+    }
     cJSON_AddNumberToObject(root, "sound_source", sound_source_);
     cJSON_AddNumberToObject(root, "sound_level", sound_level_);
     cJSON_AddNumberToObject(root, "sound_pitch_hz", sound_pitch_hz_);
     cJSON_AddNumberToObject(root, "sound_lit", static_cast<int>(sound_lit_ + 0.5f));
     cJSON_AddNumberToObject(root, "sound_gain", sound_gain_);
+    {
+        const uint32_t now_ms = NowMs();
+        const uint32_t show_base =
+            (show_start_ms_ != 0 && now_ms >= show_start_ms_) ? (now_ms - show_start_ms_) : now_ms;
+        const int eff =
+            (show_effect_ >= 0)
+                ? show_effect_
+                : static_cast<int>((show_base / DEEP_DOG_POV_SHOW_SEG_MS) %
+                                   static_cast<uint32_t>(DEEP_DOG_POV_SHOW_EFFECT_COUNT));
+        cJSON_AddNumberToObject(root, "show_effect", eff);
+        cJSON_AddStringToObject(root, "show_effect_name", ShowEffectName(eff));
+    }
     AddGameToJson(root, game_);
     return DumpJson(root);
 }

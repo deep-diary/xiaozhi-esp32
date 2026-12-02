@@ -26,6 +26,7 @@ enum class PovMode : uint8_t {
     kMarquee = 13,
     kSolid = 14,
     kGame = 15,
+    kShow = 16,     /* 动感秀：6 种氛围效果轮换 */
 };
 
 enum class PovColorMode : uint8_t {
@@ -68,6 +69,14 @@ struct PovRgb {
 #endif
 
 /* ---- 亮度 / 颜色 ---- */
+/** 开机默认模式（POV-09）：solid = 静态彩虹温柔渐变；dot 静止时会“一闪一闪” */
+#ifndef DEEP_DOG_POV_DEFAULT_MODE_NAME
+#define DEEP_DOG_POV_DEFAULT_MODE_NAME "solid"
+#endif
+/** 默认取色模式：1=七彩流光（POV-09 默认），0=单色 */
+#ifndef DEEP_DOG_POV_DEFAULT_COLOR_MODE_RAINBOW
+#define DEEP_DOG_POV_DEFAULT_COLOR_MODE_RAINBOW 1
+#endif
 #ifndef DEEP_DOG_POV_BRIGHTNESS_CAP
 #define DEEP_DOG_POV_BRIGHTNESS_CAP 96  /* 0..255，限制全亮电流（Mac USB 供电） */
 #endif
@@ -114,7 +123,8 @@ struct PovRgb {
 #define DEEP_DOG_POV_FACE_SIZE 32
 #endif
 #ifndef DEEP_DOG_POV_DEFAULT_BAND_LEN
-#define DEEP_DOG_POV_DEFAULT_BAND_LEN 8
+/* POV-09：线成面默认 32 灯（原 8），一次挥动更厚的一片 */
+#define DEEP_DOG_POV_DEFAULT_BAND_LEN 32
 #endif
 /** 默认垂直方向：1 = 图像 row0 映射到远端（LED63），点/面与文字都在远端且正向 */
 #ifndef DEEP_DOG_POV_DEFAULT_FLIP_ROWS
@@ -156,6 +166,24 @@ struct PovRgb {
 /** 一帧占用半周期的百分比（留出换向减速段） */
 #ifndef DEEP_DOG_POV_TRIGGER_SPAN_PERCENT
 #define DEEP_DOG_POV_TRIGGER_SPAN_PERCENT 85
+#endif
+/** 列时序模板：0=均匀（每列等时） 1=正弦/acos（中间快、两端慢，角度近似均匀） */
+#ifndef DEEP_DOG_POV_TRIGGER_PROFILE_DEFAULT
+#define DEEP_DOG_POV_TRIGGER_PROFILE_DEFAULT 1
+#endif
+/** 正弦时序下每列时长的上下限（us） */
+#ifndef DEEP_DOG_POV_TRIGGER_MIN_INTERVAL_US
+#define DEEP_DOG_POV_TRIGGER_MIN_INTERVAL_US 1500
+#endif
+#ifndef DEEP_DOG_POV_TRIGGER_MAX_INTERVAL_US
+#define DEEP_DOG_POV_TRIGGER_MAX_INTERVAL_US 30000
+#endif
+/** 正弦时序权重夹紧（相对平均列间隔的百分比）：只做轻微差异，防端列被拉宽/中间被压短 */
+#ifndef DEEP_DOG_POV_TRIGGER_WEIGHT_MIN_PCT
+#define DEEP_DOG_POV_TRIGGER_WEIGHT_MIN_PCT 80
+#endif
+#ifndef DEEP_DOG_POV_TRIGGER_WEIGHT_MAX_PCT
+#define DEEP_DOG_POV_TRIGGER_WEIGHT_MAX_PCT 125
 #endif
 
 /* ---- 内容节奏 ---- */
@@ -226,7 +254,15 @@ struct PovRgb {
 #define DEEP_DOG_POV_JUDGE_MS 1500
 #endif
 
-/* ---- 识音亮灯（POV-07）---- */
+/* ---- 识音亮灯（POV-07 / POV-09）---- */
+/** 默认映射：0=音量 1=音高（POV-09 默认音量） */
+#ifndef DEEP_DOG_POV_SOUND_SOURCE_DEFAULT
+#define DEEP_DOG_POV_SOUND_SOURCE_DEFAULT 0
+#endif
+/** 电平超过该时长没有更新即视为无声（us 级毫秒，防 TTS/无麦时冻结） */
+#ifndef DEEP_DOG_POV_SOUND_STALE_MS
+#define DEEP_DOG_POV_SOUND_STALE_MS 600
+#endif
 #ifndef DEEP_DOG_POV_SOUND_PITCH_MIN_HZ
 #define DEEP_DOG_POV_SOUND_PITCH_MIN_HZ 80
 #endif
@@ -246,6 +282,13 @@ struct PovRgb {
 #endif
 
 /* ---- 氛围灯效（POV-07）---- */
+/** 动感秀（POV-09）：每段时长与效果数 */
+#ifndef DEEP_DOG_POV_SHOW_SEG_MS
+#define DEEP_DOG_POV_SHOW_SEG_MS 5000
+#endif
+#ifndef DEEP_DOG_POV_SHOW_EFFECT_COUNT
+#define DEEP_DOG_POV_SHOW_EFFECT_COUNT 12
+#endif
 #ifndef DEEP_DOG_POV_FLOW_PERIOD_MS
 #define DEEP_DOG_POV_FLOW_PERIOD_MS 2200
 #endif

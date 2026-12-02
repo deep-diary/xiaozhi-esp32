@@ -624,6 +624,12 @@
 | F1482 | 氛围灯效 双向流星 `flow` | pov-flow | POV-07 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
 | F1483 | 氛围灯效 星光闪烁 `sparkle` | pov-sparkle | POV-07 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
 | F1484 | 默认扬声器音量 100 | audio-volume-100 | POV-01 | pov/POV-07-sound-and-ambient.md | 人工 | 本轮 |
+| F1485 | 亮度上限可调（`set_style(cap)`，默认 96、不持久化） | pov-brightness-cap | POV-08 | pov/POV-08-timing-and-brightness.md | WS-MCP | 本轮 |
+| F1486 | 正弦列时序（中间快/两端慢，`set_trigger(profile)`） | pov-scan-profile | POV-08 | pov/POV-08-timing-and-brightness.md | WS-MCP | 本轮 |
+| F1487 | 默认七彩流光（全模式默认 rainbow，功能色例外） | pov-default-rainbow | POV-09 | pov/POV-09-defaults-sound-and-show.md | WS-MCP | 本轮 |
+| F1488 | 识音默认音量 + 空闲采样/电平新鲜度修正 | pov-sound-volume-idle | POV-09 | pov/POV-07-sound-and-ambient.md | WS-MCP | 本轮 |
+| F1489 | 上一个模式 `prev_mode`（与 next 对称） | pov-prev-mode | POV-09 | pov/POV-03-control-mcp.md | WS-MCP | 本轮 |
+| F1490 | 动感秀 `show`：12 种动感氛围循环 + `set_show` | pov-show | POV-09 | pov/POV-09-defaults-sound-and-show.md | WS-MCP | 本轮 |
 
 ---
 

@@ -11,6 +11,8 @@ POV_TOOLS = [
     "self.pov.get_status",
     "self.pov.set_mode",
     "self.pov.next_mode",
+    "self.pov.prev_mode",
+    "self.pov.set_show",
     "self.pov.set_style",
     "self.pov.set_timing",
     "self.pov.configure",
@@ -74,7 +76,7 @@ def _game(ctx):
 
 
 @case("TC1450-pov-tools", "F1450", "pov", "POV 工具注册",
-      "WS-MCP", "tools/list 含 14 个 self.pov.*", needs=("wsmcp",))
+      "WS-MCP", "tools/list 含 25 个 self.pov.*", needs=("wsmcp",))
 def tc_pov_tools(ctx):
     names = _require_pov(ctx)
     miss = [n for n in POV_TOOLS if n not in names]
@@ -104,12 +106,13 @@ def tc_pov_timing(ctx):
     ctx.log(json.dumps(st, ensure_ascii=False)[:200])
 
 
-@case("TC1452-pov-modes", "F1452", "pov", "16 个模式切换",
+@case("TC1452-pov-modes", "F1452", "pov", "17 个模式切换",
       "WS-MCP", "set_mode 全部返回 true 且回读", needs=("wsmcp",))
 def tc_pov_modes(ctx):
     _require_pov(ctx)
     modes = ["off", "dot", "surface", "text", "clock", "words", "speak", "face",
-             "image", "sound", "flow", "sparkle", "breathe", "marquee", "solid", "game"]
+             "image", "sound", "flow", "sparkle", "breathe", "marquee", "solid", "game",
+             "show"]
     for mode in modes:
         ok = _text(_call(ctx, "self.pov.set_mode", {"mode": mode}))
         ctx.check(ok == "true", f"set_mode {mode} -> {ok}")
@@ -335,17 +338,17 @@ def tc_pov_sound(ctx):
 
 
 @case("TC1479-pov-next-mode", "F1475", "pov", "下一模式",
-      "WS-MCP", "连续 next_mode 16 次回到起点", needs=("wsmcp",))
+      "WS-MCP", "连续 next_mode 17 次回到起点", needs=("wsmcp",))
 def tc_pov_next_mode(ctx):
     _require_pov(ctx)
     start = (_json_text(ctx, "self.pov.get_status") or {}).get("mode")
     cur = start
-    for _ in range(16):
+    for _ in range(17):
         r = _json_text(ctx, "self.pov.next_mode")
         ctx.check(r is not None and isinstance(r.get("mode"), str) and r.get("index", -1) >= 0,
                   f"next_mode 返回异常：{r}")
         cur = r.get("mode")
-    ctx.check(cur == start, f"16 次应回到起点：start={start} end={cur}")
+    ctx.check(cur == start, f"17 次应回到起点：start={start} end={cur}")
     ctx.log(f"cycle start={start} end={cur}")
 
 
@@ -359,3 +362,111 @@ def tc_pov_ambient(ctx):
         st = _json_text(ctx, "self.pov.get_status")
         ctx.check((st or {}).get("mode") == mode, f"mode={(st or {}).get('mode')}")
     _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1481-pov-brightness-cap", "F1485", "pov", "亮度上限",
+      "WS-MCP", "set_style(cap) 后 brightness_cap/brightness 同步；恢复默认 96", needs=("wsmcp",))
+def tc_pov_brightness_cap(ctx):
+    _require_pov(ctx)
+    ctx.check(_text(_call(ctx, "self.pov.set_style", {"level": 4, "cap": 160})) == "true",
+              "set_style(cap=160) 失败")
+    st = _json_text(ctx, "self.pov.get_status")
+    ctx.check(st is not None, "get_status 非 JSON")
+    ctx.check(st.get("brightness_cap") == 160, f"brightness_cap={st.get('brightness_cap')}")
+    ctx.check(st.get("brightness") == 4 * 160 // 8, f"brightness={st.get('brightness')}")
+    ctx.check(_text(_call(ctx, "self.pov.set_style", {"cap": 96})) == "true", "恢复 cap 失败")
+    st = _json_text(ctx, "self.pov.get_status")
+    ctx.check((st or {}).get("brightness_cap") == 96,
+              f"brightness_cap={(st or {}).get('brightness_cap')}")
+    ctx.check((st or {}).get("brightness") == 4 * 96 // 8,
+              f"brightness={(st or {}).get('brightness')}")
+    ctx.log(f"cap={st.get('brightness_cap')} brightness={st.get('brightness')}")
+    _call(ctx, "self.pov.set_style", {"level": 2})
+
+
+@case("TC1482-pov-scan-profile", "F1486", "pov", "正弦列时序",
+      "WS-MCP", "profile=0 三处时长相等；profile=1 中间列短于两端", needs=("wsmcp",))
+def tc_pov_scan_profile(ctx):
+    _require_pov(ctx)
+    _call(ctx, "self.pov.set_timing", {"columns": 48, "interval_ms": 6})
+    ctx.check(_text(_call(ctx, "self.pov.set_trigger", {"enable": 1, "profile": 0})) == "true",
+              "set_trigger(profile=0) 失败")
+    st = _json_text(ctx, "self.pov.get_status")
+    ctx.check(st is not None, "get_status 非 JSON")
+    ctx.check(st.get("trigger_profile") == 0, f"trigger_profile={st.get('trigger_profile')}")
+    edge, mid, last = st.get("scan_iv_ms_edge"), st.get("scan_iv_ms_mid"), st.get("scan_iv_ms_last")
+    ctx.check(edge == mid == last, f"均匀时序应相等 edge={edge} mid={mid} last={last}")
+    ctx.check(_text(_call(ctx, "self.pov.set_trigger", {"profile": 1})) == "true",
+              "set_trigger(profile=1) 失败")
+    st = _json_text(ctx, "self.pov.get_status")
+    ctx.check((st or {}).get("trigger_profile") == 1,
+              f"trigger_profile={(st or {}).get('trigger_profile')}")
+    edge, mid, last = st.get("scan_iv_ms_edge"), st.get("scan_iv_ms_mid"), st.get("scan_iv_ms_last")
+    ctx.check(edge is not None and mid is not None and last is not None,
+              f"缺少 scan_iv_ms_* 字段：{st}")
+    ctx.check(edge > mid and last > mid,
+              f"正弦时序应中间最短 edge={edge} mid={mid} last={last}")
+    total = st.get("scan_total_ms")
+    ctx.check(total is not None and total > 0, f"scan_total_ms={total}")
+    ctx.log(f"sine edge={edge} mid={mid} last={last} total={total}ms")
+    _call(ctx, "self.pov.set_timing", {"columns": 64, "interval_ms": 4})
+
+
+@case("TC1483-pov-prev-mode", "F1489", "pov", "上一个模式",
+      "WS-MCP", "prev_mode 与 next_mode 互为逆操作；0↔16 回绕", needs=("wsmcp",))
+def tc_pov_prev_mode(ctx):
+    _require_pov(ctx)
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+    for _ in range(3):
+        _call(ctx, "self.pov.next_mode")
+    for _ in range(3):
+        r = _json_text(ctx, "self.pov.prev_mode")
+        ctx.check(r is not None and isinstance(r.get("mode"), str), f"prev_mode 返回异常：{r}")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(st.get("mode") == "dot", f"3 次 next + 3 次 prev 应回到 dot：{st.get('mode')}")
+    _call(ctx, "self.pov.set_mode", {"mode": "off"})
+    r = _json_text(ctx, "self.pov.prev_mode") or {}
+    ctx.check(r.get("mode") == "show" and r.get("index") == 16,
+              f"off 的前一个是 show(16)：{r}")
+    r = _json_text(ctx, "self.pov.next_mode") or {}
+    ctx.check(r.get("mode") == "off", f"show 的下一个是 off：{r}")
+    ctx.log(f"prev/next 互逆；回绕 {r}")
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1484-pov-show", "F1490", "pov", "动感秀",
+      "WS-MCP", "show 回读；show_effect∈0..11；set_show(3) 固定、-1 恢复轮换", needs=("wsmcp",))
+def tc_pov_show(ctx):
+    _require_pov(ctx)
+    ctx.check(_text(_call(ctx, "self.pov.set_mode", {"mode": "show"})) == "true",
+              "set_mode show 失败")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(st.get("mode") == "show", f"mode={st.get('mode')}")
+    eff = st.get("show_effect")
+    ctx.check(isinstance(eff, int) and 0 <= eff <= 11, f"show_effect={eff}")
+    ctx.check(isinstance(st.get("show_effect_name"), str) and st.get("show_effect_name"),
+              f"show_effect_name={st.get('show_effect_name')}")
+    ctx.check(_text(_call(ctx, "self.pov.set_show", {"effect": 3})) == "true", "set_show(3) 失败")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(st.get("show_effect") == 3 and st.get("show_effect_name") == "vortex",
+              f"固定效果失败：{st.get('show_effect')}/{st.get('show_effect_name')}")
+    ctx.check(_text(_call(ctx, "self.pov.set_show", {"effect": -1})) == "true", "set_show(-1) 失败")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(isinstance(st.get("show_effect"), int), f"自动轮换 show_effect={st.get('show_effect')}")
+    ctx.log(f"show auto={st.get('show_effect')} name={st.get('show_effect_name')}")
+    _call(ctx, "self.pov.set_mode", {"mode": "dot"})
+
+
+@case("TC1485-pov-default-rainbow", "F1487", "pov", "默认七彩流光",
+      "WS-MCP", "set_style(color_name=彩虹) 后 color_mode=rainbow，单色可切回", needs=("wsmcp",))
+def tc_pov_default_rainbow(ctx):
+    _require_pov(ctx)
+    ctx.check(_text(_call(ctx, "self.pov.set_style", {"color_name": "红"})) == "true",
+              "set_style(红) 失败")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(st.get("color_mode") == "solid", f"单色应为 solid：{st.get('color_mode')}")
+    ctx.check(_text(_call(ctx, "self.pov.set_style", {"color_name": "彩虹"})) == "true",
+              "set_style(彩虹) 失败")
+    st = _json_text(ctx, "self.pov.get_status") or {}
+    ctx.check(st.get("color_mode") == "rainbow", f"color_mode={st.get('color_mode')}")
+    ctx.log(f"color_mode={st.get('color_mode')}")

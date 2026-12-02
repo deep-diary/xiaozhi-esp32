@@ -52,6 +52,8 @@
 #define AS_EVENT_WAKE_WORD_RUNNING          (1 << 1)
 #define AS_EVENT_AUDIO_PROCESSOR_RUNNING    (1 << 2)
 #define AS_EVENT_PLAYBACK_NOT_EMPTY         (1 << 3)
+/* POV 识音亮灯：空闲也持续采样麦克风（不喂 AFE） */
+#define AS_EVENT_INPUT_MONITOR_RUNNING      (1 << 4)
 
 #define AS_OPUS_GET_FRAME_DRU_ENUM(duration_ms)                   \
     ((duration_ms) == 5 ? ESP_OPUS_ENC_FRAME_DURATION_5_MS :      \
@@ -137,6 +139,10 @@ public:
 
     /* 摇摇棒识音亮灯（POV-07）：麦克风电平与采样快照 */
     int GetInputLevel() const { return input_level_.load(std::memory_order_relaxed); }
+    /** 最近一次电平更新的单调毫秒时间戳（0=从未更新） */
+    int64_t GetInputLevelMs() const { return input_level_ms_.load(std::memory_order_relaxed); }
+    /** 空闲持续采样：仅更新电平/采样环，不喂唤醒词/AFE（识音亮灯用） */
+    void EnableInputMonitor(bool enable);
     void EnableSampleTap(bool enable);
     bool CopyRecentSamples(int16_t* dst, int n) const;
 
@@ -195,6 +201,7 @@ private:
 
     /* 识音亮灯（POV-07）：电平始终统计；采样环仅 EnableSampleTap(true) 时分配 */
     std::atomic<int> input_level_{0};
+    std::atomic<int64_t> input_level_ms_{0};
     mutable std::mutex sample_mutex_;
     std::vector<int16_t> sample_ring_;
     size_t sample_w_ = 0;

@@ -55,6 +55,9 @@
 | **POV-03** | 摇摇棒四条 + IMU 摆动同步 / 128 列 | [pov/POV-05](./pov/POV-05-product-roadmap.md) | POV-02 · D9 | **部分实现**（IMU 摆动方向镜像已落地；摆幅相位同步/128 列远期） |
 | **POV-06** | 教学模式：猜单词 + 英文跟读显示（✓/✗ 反馈） | [pov/POV-06](./pov/POV-06-teaching-modes.md) | POV-01 | 本轮实施 |
 | **POV-07** | 识音亮灯（音量/音高）+ 氛围灯效（双向流星/星光闪烁） | [pov/POV-07](./pov/POV-07-sound-and-ambient.md) | POV-01 · audio | 本轮实施 |
+| **POV-08** | 列时序正弦化 + 亮度上限可调（128 列评估否决） | [pov/POV-08](./pov/POV-08-timing-and-brightness.md) | POV-01 | 本轮实施 |
+| **POV-09** | 默认七彩流光 + 音量识音修正 + 上一个模式 + 动感秀（12 效果） | [pov/POV-09](./pov/POV-09-defaults-sound-and-show.md) | POV-01 · POV-07 · audio | 本轮实施 |
+| **A01** | 音频 codec 初始化健壮性（ES8311 重试 / 自愈 / 失败可见） | [audio/A01](./audio/A01-audio-codec-init-robustness.md) | POV-07 · `main/audio` | 本轮实施 |
 | **DP-00** | 数据点归一化框架 | [docs/interface/04-datapoint-registry](../interface/04-datapoint-registry.md) Phase 0–1 | interop-2 · M01 | 架构就绪，待排期 |
 | **DP-01** | 核心模块迁移（device/system/led/servo） | 同上 Phase 2–3 | DP-00 | 待排期 |
 | **DP-02** | 全模块迁移 + HTTP/MCP 归一化 | 同上 Phase 4–6 | DP-01 | 待排期 |

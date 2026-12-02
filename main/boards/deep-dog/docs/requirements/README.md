@@ -41,6 +41,7 @@ Deep-Dog 板级**需求与路线图**唯一入口。
 | [vision/infra.md](./vision/infra.md) | MediaMTX、EMQX、Immich（无明文密钥） |
 | [net/](./net/) | SNTP（N01）· STA DHCP 寻址（N02）· 配网页 MQTT Broker（N03） |
 | [config/](./config/) | 统一配置中心（CFG-01）· 38/48 引出脚运行时可配置（CFG-02） |
+| [audio/](./audio/) | 音频链路健壮性（A01：ES8311 初始化重试 / 自愈 / 失败可见） |
 | [pov/](./pov/) | **摇摇棒**（视觉暂留）：单条 64 珠 / 16 模式（教学·声控·氛围·消消乐）/ 双面·四条路线（POV-01～07） |
 
 ## 交付序号（摘要）

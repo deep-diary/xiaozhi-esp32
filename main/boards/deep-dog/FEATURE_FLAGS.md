@@ -80,10 +80,15 @@
 - 参数见 [`pov/pov_config.h`](./pov/pov_config.h)：列数/列间隔/亮度上限/字库行偏移/游戏参数。
 - 亮度：默认等级 **2**、上限 96（适配 Mac USB 供电）；语音/MCP 可调。
 - IMU：默认 auto 轴、25dps 阈值，按角速度符号翻转列顺序（`set_swing` 可改轴/反向）；扫描任务优先级 2（低于 audio_afe 3，避免饿死唤醒词）。
-- 挥动触发同步（默认开）：gyro 换向（≥35dps、80ms 去抖）才从第 0 列画一帧，按上次半周期自适应列间隔；静止时挥动类模式熄灭；`set_trigger` 可现场开关/调轴/调阈值。
-- 模式（教学→娱乐）：`dot/surface/text/clock/words/speak/face/image/sound/flow/sparkle/breathe/marquee/solid/game`，`next_mode` 或触摸键 1 顺次切换。
+- 挥动触发同步（默认开）：gyro 换向（≥35dps、80ms 去抖）才从第 0 列画一帧；静止时挥动类模式熄灭；`set_trigger` 可现场开关/调轴/调阈值。
+- 列时序（POV-08）：默认按**正弦（acos）模板**分配每列时长，且**只做轻微差异**（权重夹在平均列间隔的 80%–125%，绝对 1.5–30ms），避免端列被拉宽/中间被压短；`set_trigger(profile=0)` 退回均匀时序。
+- 亮度上限（POV-08）：`set_style(cap=8..255)`，默认 **96**（USB 安全），接锂电池可语音调到 160/200；**不持久化**，重启回 96。实际亮度=`level×cap/8`。
+- **128 列不实现**：单列刷新 2.2ms 导致无时间余量，且 64 列弧长已≈1 灯珠间距（评估见 POV-08）。
+- 模式（教学→娱乐）：`dot/surface/text/clock/words/speak/face/image/sound/flow/sparkle/breathe/marquee/solid/game/show`，`next_mode` / `prev_mode` 或触摸键 1 顺次切换。
+- 默认七彩流光（POV-09）：默认 `color_mode=rainbow`；图标/表情/消消乐球/判分 ✓✗ 保留功能色；`set_style(color_name=红/…/彩虹)` 可改。
+- 识音亮灯（POV-07）：默认 **音量**（`source=0`）；`sound` 模式开启空闲输入监听（不依赖唤醒词/AFE），600ms 无新电平即衰减熄灭；音高模式按需分配 4KB 采样缓冲。
+- 动感秀（POV-09）：模式 16 `show`，6 种自创效果每 5s 轮换（行波/心跳/对撞/旋涡/流星雨/虹彩）；`set_show(effect)` 固定，`-1` 恢复轮换。
 - 教学模式（POV-06）：猜单词（30 词库，棒子显示英文、AI 判中文；连错 3 次讲解）、英文跟读分页显示 + ✓/✗ 判分。
-- 识音亮灯（POV-07）：依赖 `AudioService` 的麦克风电平/采样；**仅 idle（唤醒词运行）时有数据**，TTS 播放时灯自然熄灭；音高模式按需分配 4KB 采样缓冲。
 - 消消乐：3 色（红/绿/蓝）；速度档每格 6000/2250/1200/800/600ms（默认 2）。
 - 默认扬声器音量 **100**（板级 ES8311 构造写入 NVS）。
 - 供电：64 珠全白峰值约 **3.84A**，必须独立 5V/≥4A、共地、1000µF、330–470Ω 串阻，建议 74HCT125 电平转换。

@@ -38,6 +38,7 @@ public:
     /* 模式 */
     bool SetMode(const std::string& name);
     void NextMode();
+    void PrevMode();
     const char* ModeName() const;
 
     /* 样式 / 时序 / 布局 */
@@ -45,6 +46,8 @@ public:
     bool SetColorByName(const std::string& name);
     void NextColor();
     bool SetBrightnessLevel(int level);
+    /** 亮度上限（8..255，默认 DEEP_DOG_POV_BRIGHTNESS_CAP；不持久化） */
+    bool SetBrightnessCap(int cap);
     void NextBrightness();
     bool SetTiming(int columns, int interval_ms);
     void CycleInterval();
@@ -55,8 +58,9 @@ public:
     void SetImuSwitch(DeepDogImuSwitch* sw);
     /** axis: -1不变 0自动 1=x 2=y 3=z；invert/enable: -1不变 0否 1是 */
     bool SetSwing(int axis, int invert, int enable);
-    /** 挥动触发同步：enable -1不变/0关/1开；axis 同上；min_dps -1不变/10..200 */
-    bool SetTrigger(int enable, int axis, int min_dps);
+    /** 挥动触发同步：enable -1不变/0关/1开；axis 同上；min_dps -1不变/10..200；
+     *  profile -1不变/0均匀/1正弦（中间快两端慢） */
+    bool SetTrigger(int enable, int axis, int min_dps, int profile = -1);
 
     /* 内容 */
     bool ShowText(const std::string& text);
@@ -84,8 +88,12 @@ public:
     void SetAudioService(AudioService* svc);
     bool SetSound(int source, int gain);
 
-    /* 模式：下一个（MCP next_mode） */
+    /* 动感秀（POV-09）：effect -1=自动轮换，0..5 固定 */
+    bool SetShow(int effect);
+
+    /* 模式：下一个 / 上一个（MCP next_mode / prev_mode） */
     std::string NextModeJson();
+    std::string PrevModeJson();
 
     /* 状态 */
     std::string StatusJson() const;
@@ -113,6 +121,8 @@ private:
     void AdvanceSpeakPageLocked(uint32_t now_ms);
     /** 猜单词：重建显示帧并把 word_ 同步到引擎 */
     void SyncWordDisplayLocked();
+    /** 按当前 cols/interval/profile 重建逐列时长表（起帧前调用） */
+    void BuildScanProfileLocked();
 
     static const char* ModeNameOf(PovMode mode);
     static bool ParseMode(const std::string& name, PovMode* out);
@@ -127,12 +137,15 @@ private:
     volatile bool running_ = false;
 
     mutable std::mutex mutex_;
-    PovMode mode_ = PovMode::kDot;
-    PovColorMode color_mode_ = PovColorMode::kSolid;
+    PovMode mode_ = PovMode::kSolid;
+    PovColorMode color_mode_ = DEEP_DOG_POV_DEFAULT_COLOR_MODE_RAINBOW
+                                   ? PovColorMode::kRainbow
+                                   : PovColorMode::kSolid;
     PovRgb color_{DEEP_DOG_POV_DEFAULT_COLOR_R, DEEP_DOG_POV_DEFAULT_COLOR_G,
                   DEEP_DOG_POV_DEFAULT_COLOR_B};
     int color_index_ = -1;
     int level_ = DEEP_DOG_POV_DEFAULT_BRIGHTNESS_LEVEL;
+    int brightness_cap_ = DEEP_DOG_POV_BRIGHTNESS_CAP;
     int cols_ = DEEP_DOG_POV_COLUMNS;
     int interval_ms_ = DEEP_DOG_POV_COLUMN_INTERVAL_MS;
     int row_offset_ = DEEP_DOG_POV_TEXT_ROW_OFFSET;
@@ -163,6 +176,9 @@ private:
     int64_t last_reversal_us_ = 0;
     int64_t half_period_us_ = 0;
     int64_t trigger_interval_us_ = 0;  /* 0=未定，使用 interval_ms_ */
+    int trigger_profile_ = DEEP_DOG_POV_TRIGGER_PROFILE_DEFAULT;  /* 0=均匀 1=正弦 */
+    int64_t scan_iv_us_[DEEP_DOG_POV_MAX_COLS] = {};  /* 逐列时长（起帧时重建） */
+    int scan_iv_count_ = 0;
     int64_t trigger_noimu_us_ = 0;     /* 最近一次 IMU 无数据的时刻（0=正常） */
     int64_t trigger_still_us_ = 0;     /* 静止起始时刻（用于重新武装） */
 
@@ -207,7 +223,7 @@ private:
 
     /* 识音亮灯（POV-07） */
     std::atomic<AudioService*> audio_service_{nullptr};
-    int sound_source_ = 0;      /* 0=音量 1=音高 */
+    int sound_source_ = DEEP_DOG_POV_SOUND_SOURCE_DEFAULT;  /* 0=音量 1=音高 */
     int sound_gain_ = 100;      /* 50..300 */
     float sound_lit_ = 0.0f;    /* 平滑后的点亮灯数 */
     int sound_level_ = 0;       /* 0..100 */
@@ -215,6 +231,10 @@ private:
     int64_t sound_last_us_ = 0;
     int pitch_conf_hits_ = 0;
     int16_t pitch_buf_[1024] = {};
+
+    /* 动感秀（POV-09）：-1=自动轮换，0..5 固定 */
+    int show_effect_ = -1;
+    uint32_t show_start_ms_ = 0;
 
     std::vector<StripColor> out_vec_;
     std::vector<StripColor> out2_vec_;

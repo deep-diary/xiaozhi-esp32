@@ -211,9 +211,9 @@
 
 | TC-ID | F-ID | 用例 | 预期 | 方式 | 脚本 |
 |-------|------|------|------|------|------|
-| TC1450 | F1450 | POV 工具注册 | `tools/list` 含 23 个 `self.pov.*` | 自动(WS-MCP) | tc_pov.py::tc_pov_tools |
+| TC1450 | F1450 | POV 工具注册 | `tools/list` 含 25 个 `self.pov.*` | 自动(WS-MCP) | tc_pov.py::tc_pov_tools |
 | TC1451 | F1451 | 时序/样式配置 | `set_timing/set_style` 后 `get_status` 回读一致 | 自动(WS-MCP) | tc_pov.py::tc_pov_timing |
-| TC1452 | F1452 | 模式切换 | 16 个模式 `set_mode` 均返回 true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_modes |
+| TC1452 | F1452 | 模式切换 | 17 个模式 `set_mode` 均返回 true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_modes |
 | TC1454 | F1454 | 文字显示 | `show_text("ABC")` 返回 true | 自动(WS-MCP) | tc_pov.py::tc_pov_text |
 | TC1457 | F1457 | 图标显示 | `show_icon("flower")` 返回 true；未知名 false | 自动(WS-MCP) | tc_pov.py::tc_pov_icon |
 | TC1458 | F1458 | 位图校验 | 合法 1024 hex true；长度错误返回 `E_BITMAP_LEN` | 自动(WS-MCP) | tc_pov.py::tc_pov_bitmap |
@@ -227,8 +227,13 @@
 | TC1476 | F1479 | 英文跟读分页 | `show_words("HELLO WORLD")` 返回 `pages>=2`；`get_status.mode=="speak"` | 自动(WS-MCP) | tc_pov.py::tc_pov_speak |
 | TC1477 | F1480 | 判分反馈 | `show_icon("check"/"cross")` true；`show_judge(true/false)` true | 自动(WS-MCP) | tc_pov.py::tc_pov_judge |
 | TC1478 | F1481 | 识音亮灯配置 | `set_sound(0/1)` true；`get_status` 含 `sound_*`；静音时 `sound_lit==0` | 自动(WS-MCP) | tc_pov.py::tc_pov_sound |
-| TC1479 | F1475 | 下一模式 | 连续 `next_mode` 16 次回到起点，模式名合法 | 自动(WS-MCP) | tc_pov.py::tc_pov_next_mode |
+| TC1479 | F1475 | 下一模式 | 连续 `next_mode` 17 次回到起点，模式名合法 | 自动(WS-MCP) | tc_pov.py::tc_pov_next_mode |
 | TC1480 | F1482/F1483 | 氛围灯模式 | `set_mode(flow/sparkle)` true 且回读 | 自动(WS-MCP) | tc_pov.py::tc_pov_ambient |
+| TC1481 | F1485 | 亮度上限可调 | `set_style(cap=160)` 后 `brightness_cap=160`，`brightness=level×160/8`；恢复 96 | 自动(WS-MCP) | tc_pov.py::tc_pov_brightness_cap |
+| TC1482 | F1486 | 正弦列时序 | `profile=1` 时 `scan_iv_ms_mid < edge/last`；`profile=0` 时三值近似相等 | 自动(WS-MCP) | tc_pov.py::tc_pov_scan_profile |
+| TC1483 | F1489 | 上一个模式 | `prev_mode` 与 `next_mode` 互为逆操作；0↔16 回绕 | 自动(WS-MCP) | tc_pov.py::tc_pov_prev_mode |
+| TC1484 | F1490 | 动感秀 | `set_mode(show)` 回读；`show_effect∈0..11`；`set_show(3)` 固定、`-1` 恢复轮换 | 自动(WS-MCP) | tc_pov.py::tc_pov_show |
+| TC1485 | F1487 | 默认七彩流光 | 开机/`set_style(color_name=彩虹)` 后 `color_mode=rainbow` | 自动(WS-MCP) | tc_pov.py::tc_pov_default_rainbow |
 
 ---
 

@@ -228,7 +228,8 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 void AudioService::AudioInputTask() {
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
-            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING,
+            AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+            AS_EVENT_INPUT_MONITOR_RUNNING,
             pdFALSE, pdFALSE, portMAX_DELAY);
 
         if (service_stopped_) {
@@ -264,37 +265,43 @@ void AudioService::AudioInputTask() {
         }
 
         /* Feed the selected audio engine */
-        if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
+        const bool afe_running = (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) != 0;
+        /* 识音亮灯（POV-09）：空闲监听只统计电平/采样，不喂 AFE */
+        const bool input_monitor = (bits & AS_EVENT_INPUT_MONITOR_RUNNING) != 0;
+        if (afe_running || input_monitor) {
             int samples = 160; // 10ms
             std::vector<int16_t> data;
-            if (ReadAudioData(data, 16000, samples)) {
-                /* 识音亮灯（POV-07）：统计电平，按需保存采样快照 */
-                const int stride = codec_->input_channels() > 1 ? codec_->input_channels() : 1;
-                const int frames = static_cast<int>(data.size()) / stride;
-                if (frames > 0) {
-                    int64_t sum = 0;
+            const bool read_ok = ReadAudioData(data, 16000, samples);
+            const int stride = codec_->input_channels() > 1 ? codec_->input_channels() : 1;
+            const int frames = read_ok ? static_cast<int>(data.size()) / stride : 0;
+            /* 识音亮灯（POV-07）：统计电平，按需保存采样快照 */
+            float rms = 0.0f;
+            if (frames > 0) {
+                int64_t sum = 0;
+                for (int i = 0; i < frames; ++i) {
+                    const int16_t s = data[static_cast<size_t>(i) * stride];
+                    sum += static_cast<int32_t>(s) * s;
+                }
+                rms = sqrtf(static_cast<float>(sum) / frames);
+                int level = static_cast<int>(rms * 400.0f / 32768.0f);
+                if (level > 100) {
+                    level = 100;
+                }
+                input_level_.store(level, std::memory_order_relaxed);
+                input_level_ms_.store(esp_timer_get_time() / 1000, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> lk(sample_mutex_);
+                if (sample_tap_ && !sample_ring_.empty()) {
+                    const size_t cap = sample_ring_.size();
                     for (int i = 0; i < frames; ++i) {
-                        const int16_t s = data[static_cast<size_t>(i) * stride];
-                        sum += static_cast<int32_t>(s) * s;
-                    }
-                    const float rms = sqrtf(static_cast<float>(sum) / frames);
-                    int level = static_cast<int>(rms * 400.0f / 32768.0f);
-                    if (level > 100) {
-                        level = 100;
-                    }
-                    input_level_.store(level, std::memory_order_relaxed);
-                }
-                {
-                    std::lock_guard<std::mutex> lk(sample_mutex_);
-                    if (sample_tap_ && !sample_ring_.empty()) {
-                        const size_t cap = sample_ring_.size();
-                        for (int i = 0; i < frames; ++i) {
-                            sample_ring_[sample_w_] = data[static_cast<size_t>(i) * stride];
-                            sample_w_ = (sample_w_ + 1) % cap;
-                        }
+                        sample_ring_[sample_w_] = data[static_cast<size_t>(i) * stride];
+                        sample_w_ = (sample_w_ + 1) % cap;
                     }
                 }
-                audio_engine_->Feed(std::move(data));
+            }
+            if (read_ok) {
+                if (afe_running) {
+                    audio_engine_->Feed(std::move(data));
+                }
                 continue;
             }
         }
@@ -735,6 +742,15 @@ bool AudioService::InitializeAudioEngine() {
     audio_engine_initialized_ = true;
     audio_engine_->EnableDeviceAec(device_aec_enabled_);
     return true;
+}
+
+void AudioService::EnableInputMonitor(bool enable) {
+    /* 空闲采样：唤醒词/AFE 未运行时也读麦，只更新电平与采样环（POV-09） */
+    if (enable) {
+        xEventGroupSetBits(event_group_, AS_EVENT_INPUT_MONITOR_RUNNING);
+    } else {
+        xEventGroupClearBits(event_group_, AS_EVENT_INPUT_MONITOR_RUNNING);
+    }
 }
 
 void AudioService::EnableSampleTap(bool enable) {

@@ -28,7 +28,8 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
         "self.pov.set_mode",
         "切换摇摇棒模式：off/dot(点成线)/surface(线成面)/text(数字字母)/clock(时钟)/"
         "words(猜单词)/speak(英文跟读)/face(表情)/image(画面)/sound(识音亮灯)/"
-        "flow(双向流星)/sparkle(星光闪烁)/breathe(呼吸)/marquee(跑马)/solid(全亮)/game(消消乐)。",
+        "flow(双向流星)/sparkle(星光闪烁)/breathe(呼吸)/marquee(跑马)/solid(全亮)/game(消消乐)/"
+        "show(动感秀)。",
         PropertyList({Property("mode", kPropertyTypeString)}),
         [engine](const PropertyList& props) -> ReturnValue {
             const std::string mode = props["mode"].value<std::string>();
@@ -39,11 +40,13 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
 
     mcp_server.AddTool(
         "self.pov.set_style",
-        "设置摇摇棒颜色/亮度：r,g,b 0-255；level 0-8；color_name 可用 红/绿/蓝/青/黄/紫/橙/粉/白/彩虹。",
+        "设置摇摇棒颜色/亮度：r,g,b 0-255；level 0-8；cap 亮度上限 8-255（默认96，接锂电池可用语音调高，重启恢复）；"
+        "color_name 可用 红/绿/蓝/青/黄/紫/橙/粉/白/彩虹。",
         PropertyList({Property("r", kPropertyTypeInteger, -1, -1, 255),
                       Property("g", kPropertyTypeInteger, -1, -1, 255),
                       Property("b", kPropertyTypeInteger, -1, -1, 255),
                       Property("level", kPropertyTypeInteger, -1, -1, 8),
+                      Property("cap", kPropertyTypeInteger, -1, -1, 255),
                       Property("color_name", kPropertyTypeString, std::string(""))}),
         [engine](const PropertyList& props) -> ReturnValue {
             bool touched = false;
@@ -60,6 +63,11 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
                 engine->SetBrightnessLevel(level);
                 touched = true;
             }
+            const int cap = props["cap"].value<int>();
+            if (cap >= 0) {
+                engine->SetBrightnessCap(cap);
+                touched = true;
+            }
             const std::string name = props["color_name"].value<std::string>();
             if (!name.empty()) {
                 ok = engine->SetColorByName(name);
@@ -68,7 +76,8 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
             return touched && ok;
         });
 
-    mcp_server.AddTool(
+    /* 本地专用：调参类，语音用不到；腾出云端 32 工具名额（POV-03 §云端工具预算） */
+    mcp_server.AddUserOnlyTool(
         "self.pov.set_timing",
         "调整列数与列间隔（列间隔越小，挥动时每列越窄）：columns 8-64，interval_ms 2-20。",
         PropertyList({Property("columns", kPropertyTypeInteger, -1, -1, DEEP_DOG_POV_MAX_COLS),
@@ -83,9 +92,9 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
             return engine->SetTiming(columns, interval);
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.pov.configure",
-        "现场校正：row_offset 0-48；flip_rows/flip_cols -1不变 0否 1是；band_len 线宽(默认8)。",
+        "现场校正：row_offset 0-48；flip_rows/flip_cols -1不变 0否 1是；band_len 线宽(默认32)。",
         PropertyList({Property("row_offset", kPropertyTypeInteger, -1, -1, 48),
                       Property("flip_rows", kPropertyTypeInteger, -1, -1, 1),
                       Property("flip_cols", kPropertyTypeInteger, -1, -1, 1),
@@ -97,7 +106,7 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
                                      props["band_len"].value<int>());
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.pov.set_swing",
         "摆动方向识别（避免回程左右镜像）：axis 0=自动 1=x 2=y 3=z；"
         "invert -1不变 0否 1反向；enable -1不变 0关 1开。",
@@ -109,16 +118,19 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
                                     props["enable"].value<int>());
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.pov.set_trigger",
         "挥动触发同步（换向才画一帧，静止熄灭；仅 text/clock/face/image 生效，dot/surface 连续扫描）："
-        "enable -1不变 0关 1开；axis 0=自动 1=x 2=y 3=z；min_dps 最小角速度 10-200（-1不变）。",
+        "enable -1不变 0关 1开；axis 0=自动 1=x 2=y 3=z；min_dps 最小角速度 10-200（-1不变）；"
+        "profile -1不变 0=均匀 1=正弦（默认，中间快两端慢）。",
         PropertyList({Property("enable", kPropertyTypeInteger, -1, -1, 1),
                       Property("axis", kPropertyTypeInteger, -1, -1, 3),
-                      Property("min_dps", kPropertyTypeInteger, -1, -1, 200)}),
+                      Property("min_dps", kPropertyTypeInteger, -1, -1, 200),
+                      Property("profile", kPropertyTypeInteger, -1, -1, 1)}),
         [engine](const PropertyList& props) -> ReturnValue {
             return engine->SetTrigger(props["enable"].value<int>(), props["axis"].value<int>(),
-                                      props["min_dps"].value<int>());
+                                      props["min_dps"].value<int>(),
+                                      props["profile"].value<int>());
         });
 
     mcp_server.AddTool(
@@ -138,7 +150,7 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
             return engine->ShowIcon(props["name"].value<std::string>());
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.pov.show_bitmap",
         "显示 64x64 单色位图：data 为 1024 个 hex 字符（行优先，1=亮）。",
         PropertyList({Property("data", kPropertyTypeString)}),
@@ -186,6 +198,12 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
         "切到下一个模式（教学模式→娱乐模式顺序循环），返回新模式的名称。",
         PropertyList(),
         [engine](const PropertyList&) -> ReturnValue { return engine->NextModeJson(); });
+
+    mcp_server.AddTool(
+        "self.pov.prev_mode",
+        "切回上一个模式（与 next_mode 相反），返回模式的名称。",
+        PropertyList(),
+        [engine](const PropertyList&) -> ReturnValue { return engine->PrevModeJson(); });
 
     mcp_server.AddTool(
         "self.pov.show_words",
@@ -239,11 +257,21 @@ void RegisterPovMcpTools(McpServer& mcp_server, PovEngine* engine) {
 
     mcp_server.AddTool(
         "self.pov.set_sound",
-        "识音亮灯映射：source -1不变 0=音量 1=音高；gain 50-300（-1不变）。",
+        "识音亮灯映射：source -1不变 0=音量（默认） 1=音高；gain 50-300（-1不变）。",
         PropertyList({Property("source", kPropertyTypeInteger, -1, -1, 1),
                       Property("gain", kPropertyTypeInteger, -1, -1, 300)}),
         [engine](const PropertyList& props) -> ReturnValue {
             return engine->SetSound(props["source"].value<int>(), props["gain"].value<int>());
+        });
+
+    mcp_server.AddTool(
+        "self.pov.set_show",
+        "动感秀效果：effect 0=彩虹行波 1=心跳扩散 2=对撞火花 3=双向旋涡 4=流星雨 5=呼吸虹彩 "
+        "6=追逐流光 7=彗星往返 8=心跳涟漪 9=萤火虫 10=剧院跑灯 11=闪电；-1=自动轮换（默认）。",
+        PropertyList({Property("effect", kPropertyTypeInteger, -1, -1,
+                               DEEP_DOG_POV_SHOW_EFFECT_COUNT - 1)}),
+        [engine](const PropertyList& props) -> ReturnValue {
+            return engine->SetShow(props["effect"].value<int>());
         });
 
     ESP_LOGI(TAG, "registered self.pov.* MCP tools");

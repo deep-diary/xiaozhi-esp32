@@ -21,7 +21,8 @@ void RegisterPairingMcpTools(McpServer& mcp_server, DeepDogMqtt* mqtt) {
         return;
     }
 
-    mcp_server.AddTool(
+    /* 本地专用：配对/解绑走触摸组合或网页更安全，避免误语音解绑；腾出云端 32 工具名额 */
+    mcp_server.AddUserOnlyTool(
         "self.device.start_pairing",
         "添加设备、配对、绑定设备。用户说「添加设备」「配对」「绑定到账号」时调用。"
         "未绑定时生成 6 位配对码并语音播报；已绑定时提示已绑定。",
@@ -48,7 +49,7 @@ void RegisterPairingMcpTools(McpServer& mcp_server, DeepDogMqtt* mqtt) {
             return out;
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.device.cancel_pairing",
         "取消配对、停止添加设备。用户说「取消配对」「不配了」「停止配对」时调用。",
         PropertyList(),
@@ -60,7 +61,7 @@ void RegisterPairingMcpTools(McpServer& mcp_server, DeepDogMqtt* mqtt) {
             return std::string("已取消配对");
         });
 
-    mcp_server.AddTool(
+    mcp_server.AddUserOnlyTool(
         "self.device.unbind",
         "解绑、删除设备、从账号移除。用户说「解绑」「删除设备」时调用。"
         "已绑定时向服务器发送解绑请求；未绑定时提示未绑定。",

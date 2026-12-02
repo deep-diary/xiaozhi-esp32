@@ -54,7 +54,8 @@ void RegisterBoardDiagnosticsMcpTools(McpServer& mcp_server) {
             return out;
         });
 
-    mcp_server.AddTool(
+    /* 本地专用：内存/任务栈诊断，语音用不到；腾出云端 32 工具名额 */
+    mcp_server.AddUserOnlyTool(
         "self.board.diagnostics",
         "Board memory and FreeRTOS task stack high-water marks (internal/psram).",
         PropertyList(),
